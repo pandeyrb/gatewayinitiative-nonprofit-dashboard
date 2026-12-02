@@ -2672,8 +2672,9 @@ links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
     st.markdown(
         f'<div class="gwi-links">'
-        f'<span title="{_("nav_cta_help")}" class="gwi-btn gwi-btn--fill">'
-        f'{_ICON_SPARKLE}<span>{_("nav_cta")}</span>{_ICON_ARROW}</span>'
+        f'<a href="#gwi-search" title="{_("nav_cta_help")}" class="gwi-btn gwi-btn--fill">'
+        f'{_ICON_SPARKLE}<span>{_("nav_cta")}</span>{_ICON_ARROW}'
+        f'</a>'
         f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
         f"{_ICON_BUBBLE}<span>{_('feedback_cta')}</span></a></div>",
         unsafe_allow_html=True,
@@ -2824,6 +2825,7 @@ with filters_box:
 
     # Search gets a full-width row of its own, so the long placeholder is
     # readable and it reads as the main way in after the five needs.
+    st.markdown('<span id="gwi-search"></span>', unsafe_allow_html=True)
     search = st.text_input(
         _("search_label"), placeholder=_("search_placeholder_main"), key="search"
     )
