@@ -4,6 +4,6 @@ streamlit-folium
 pandas
 requests
 supabase
-google-genai
+openai
 python-dotenv
 beautifulsoup4

@@ -3,7 +3,7 @@
 A free, bilingual (English / Spanish) directory that helps residents of
 Lawrence, Massachusetts find local help: food, housing, health care, jobs,
 English classes, legal and immigration help, youth programs and more.
-Built by the Gateway Initiative with Streamlit, Supabase and Google Gemini.
+Built by the Gateway Initiative with Streamlit, Supabase and an OpenAI-backed context wrapper.
 
 Residents can:
 - search in their own words ("I can't pay my rent", "necesito trabajo"), with
@@ -61,15 +61,15 @@ added later exist only in Supabase.
 
 Run from the repo root with the virtual environment active. Scripts that
 write to Supabase need `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `.env`;
-scripts that call Gemini need `GOOGLE_APPLICATION_CREDENTIALS` and
-`GEMINI_PROJECT_ID`. Most have a `--dry-run` option.
+the app's AI search needs `OPENAI_API_KEY`; `OPENAI_MODEL` is optional and
+defaults to `gpt-4o-mini`. Most data-maintenance scripts have a `--dry-run` option.
 
 **Finding and adding organizations** (run all with `scripts/auto_update.py`)
 
 | Script | Does |
 |---|---|
 | `find_missing_orgs.py` | Lists Lawrence nonprofits on the IRS list (`data/irs/eo_ma.csv`) that aren't in the directory yet |
-| `auto_triage.py` | Gemini + Google Search decides keep / skip / unsure for each, and finds its website |
+| `auto_triage.py` | uses the existing Gemini + Google Search maintenance workflow |
 | `add_orgs.py` | Adds "keep" orgs to Supabase; holds back possible duplicates for a person |
 | `extract_details.py` | Reads each org's website and drafts its details, with a quote for every claim |
 | `upload_details.py` | Publishes approved details; new orgs stay hidden until approved |
@@ -83,7 +83,7 @@ put `yes` in the `approve` (or `decision`) column, then rerun the upload step.
 |---|---|
 | `draft_descriptions.py` | Drafts plain-language English and Spanish summaries from each org's website |
 | `load_descriptions.py` | Loads approved summaries into Supabase and `data/org_descriptions.csv` |
-| `score_search.py` | Scores search against `tests/search_queries.csv` (`--ai` to include Gemini) |
+| `score_search.py` | Scores search against `tests/search_queries.csv` (`--ai` to include the LLM layer) |
 | `search_report.py` | What residents search for, and which searches found nothing |
 
 **Audits** (from the CSV era; read `data/GWIorgs_v6.csv`)
@@ -91,7 +91,7 @@ put `yes` in the `approve` (or `decision`) column, then rerun the upload step.
 `audit_contact_info.py`, `audit_service_tags.py`, `check_specific_services.py`,
 `verify_locations.py`. Their findings are in `qa/`.
 
-**Helpers** `_common.py` (shared Supabase and Gemini setup) and
+**Helpers** `_common.py` (shared Supabase and maintenance-model setup) and
 `unified_crawler_starter.py` (website-reading helpers) are imported by the
 scripts above. The one-time setup script that first built the database from
 the CSVs is archived in `archive/scripts/load_supabase.py`; see the warning above.

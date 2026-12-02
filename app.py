@@ -32,7 +32,7 @@ from hours import (
 )
 import search_utils
 from data_source import load_from_supabase, taxonomy_from_code
-from search_engine import GeminiMatcher, smart_search, spelling_fixes
+from search_engine import OpenAIContextMatcher, smart_search, spelling_fixes
 from service_taxonomy import (
     canonical_tags,
     org_categories,
@@ -497,8 +497,6 @@ FONTS_URL = f"https://fonts.googleapis.com/css2?family={_F[1]}&display=swap"
 # Every opening time in this dataset is local to Lawrence, MA.
 LAWRENCE_TZ = ZoneInfo("America/New_York")
 
-GEMINI_GEM_URL = "https://gemini.google.com/gem/ca6a37604b8a?usp=sharing"
-
 # ↓↓↓ PASTE THE GOOGLE FORM LINK HERE ↓↓↓
 # Until this is filled in, the Give Feedback button still renders but is inert
 # and says so on hover, rather than silently linking nowhere.
@@ -510,7 +508,7 @@ T = {
         "search_label": "Or search",
         "search_placeholder": "Name, city, or service…",
         "search_placeholder_main": "Search for food, rent help, ESL… or describe what you need",
-        "search_ai_note": "Longer searches are matched by Google's AI. Please don't include names or personal details.",
+        "search_ai_note": "Longer searches use database context to suggest the best matches. Please don't include names or personal details.",
         "search_hint": "Search by an organization's name, a service such as <i>food pantry</i> or <i>ESL classes</i>, or describe your situation in your own words, in English or Spanish. You can also pick a category below.",
         "search_fixed": "Showing results for {q}",
         "ai_searching": "Finding the best matches…",
@@ -529,7 +527,7 @@ T = {
         "empty_title": "No matches yet",
         "showing_filtered": "Showing {n} of {total} organizations",
         "nav_cta": "Ask AI assistant",
-        "nav_cta_help": "Opens Google Gemini in a new tab. It needs a Google sign-in, and some work and city computers block it.",
+        "nav_cta_help": "Uses the listed organizations and services as context for AI-assisted search.",
         "feedback_cta": "Give feedback",
         "missing_org": "Is an organization missing, or is something here wrong? Tell us →",
         "feedback_unset": "Feedback form link not yet configured",
@@ -714,7 +712,7 @@ T = {
         "empty_title": "Sin resultados",
         "showing_filtered": "Mostrando {n} de {total} organizaciones",
         "nav_cta": "Preguntar al asistente de IA",
-        "nav_cta_help": "Abre Google Gemini en una pestaña nueva. Requiere iniciar sesión con Google, y algunas computadoras del trabajo o de la ciudad lo bloquean.",
+        "nav_cta_help": "Usa las organizaciones y servicios registrados como contexto para la búsqueda asistida por IA.",
         "feedback_cta": "Enviar comentarios",
         "missing_org": "¿Falta una organización o hay algo incorrecto? Avísenos →",
         "feedback_unset": "El enlace del formulario aún no está configurado",
@@ -1510,29 +1508,19 @@ def specific_label(category: str, specific: str, lang: str = "en") -> str:
 def _ai_matcher():
     """The AI search layer, or None to use keyword search only.
 
-    Live site: credentials come from a [gcp_service_account] table in
-    Streamlit secrets. Locally: from .env, like the crawler. Set
+    Live site: the api key comes from Streamlit secrets. Locally: from .env. Set
     AI_SEARCH = false in secrets to turn it off.
     """
     try:
         secrets = st.secrets
         if str(secrets.get("AI_SEARCH", "true")).lower() == "false":
             return None
-        sa = secrets.get("gcp_service_account")
-        model = secrets.get("GEMINI_MODEL")
-        location = secrets.get("GEMINI_LOCATION")
+        api_key = secrets.get("OPENAI_API_KEY")
+        model = secrets.get("OPENAI_MODEL")
     except Exception:
-        sa = model = location = None
+        api_key = model = None
     try:
-        if sa:
-            from google.oauth2 import service_account
-
-            creds = service_account.Credentials.from_service_account_info(
-                dict(sa), scopes=["https://www.googleapis.com/auth/cloud-platform"]
-            )
-            return GeminiMatcher(credentials=creds, project=sa["project_id"],
-                                 model=model, location=location)
-        return GeminiMatcher(model=model, location=location)
+        return OpenAIContextMatcher(api_key=api_key, model=model)
     except Exception:
         return None
 
@@ -2684,9 +2672,8 @@ links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
     st.markdown(
         f'<div class="gwi-links">'
-        f'<a href="{GEMINI_GEM_URL}" target="_blank" rel="noopener noreferrer" '
-        f'title="{_("nav_cta_help")}" class="gwi-btn gwi-btn--fill">'
-        f'{_ICON_SPARKLE}<span>{_("nav_cta")}</span>{_ICON_ARROW}</a>'
+        f'<span title="{_("nav_cta_help")}" class="gwi-btn gwi-btn--fill">'
+        f'{_ICON_SPARKLE}<span>{_("nav_cta")}</span>{_ICON_ARROW}</span>'
         f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
         f"{_ICON_BUBBLE}<span>{_('feedback_cta')}</span></a></div>",
         unsafe_allow_html=True,
