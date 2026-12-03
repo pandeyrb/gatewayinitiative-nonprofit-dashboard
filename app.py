@@ -2684,6 +2684,9 @@ def _show_ai_assistant():
             f"**Required forms:** {match.get('forms', 'NONE')}"
         )
 
+    if st.session_state.get("_ai_chat_version") != "community-connector-v1":
+        st.session_state["ai_chat_history"] = []
+        st.session_state["_ai_chat_version"] = "community-connector-v1"
     history = st.session_state.setdefault("ai_chat_history", [])
     if not history:
         with st.chat_message("assistant"):
