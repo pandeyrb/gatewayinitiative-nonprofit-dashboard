@@ -459,6 +459,19 @@ class OpenAIContextMatcher:
                     json.dump(self.cache, fh)
         return [(int(i), r) for i, r in self.cache[key]]
 
+    def web_search(self, query: str) -> str:
+        """Search the web only after the local directory has no useful match."""
+        response = self.client.responses.create(
+            model=self.model,
+            tools=[{"type": "web_search_preview"}],
+            input=(
+                "Find current local resources that may help a Lawrence, Massachusetts "
+                f"resident with this request: {query}. Summarize the most useful results "
+                "briefly and include the source names and links."
+            ),
+        )
+        return response.output_text.strip()
+
     def _ask(self, query: str, directory: str) -> list[list]:
         prompt = PROMPT.format(limit=self.limit, directory=directory, query=query)
         for attempt in range(4):  # back off on rate limits

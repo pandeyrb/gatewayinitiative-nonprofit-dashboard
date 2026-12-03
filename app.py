@@ -2674,15 +2674,56 @@ _ICON_SUN = _SVG.format(w=19, d=(
 
 @st.dialog("Ask AI assistant")
 def _show_ai_assistant():
-    with st.chat_message("assistant"):
-        st.write(_("ai_chat_key_needed"))
-        st.caption(_("ai_chat_placeholder"))
+    history = st.session_state.setdefault("ai_chat_history", [])
+    if not history:
+        with st.chat_message("assistant"):
+            if ai_matcher is None:
+                st.write(_("ai_chat_key_needed"))
+            st.caption(_("ai_chat_placeholder"))
+
+    for message in history:
+        with st.chat_message(message["role"]):
+            st.write(message["content"])
+            if message.get("matches"):
+                for match in message["matches"]:
+                    st.markdown(f"**{match['name']}**")
+                    if match.get("reason"):
+                        st.caption(match["reason"])
+
     prompt = st.chat_input("Ask about local services.")
     if prompt:
+        history.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.write(prompt)
+        if ai_matcher is None:
+            response = {"role": "assistant", "content": _("ai_chat_key_needed")}
+        else:
+            matches_df, reasons, _mode = smart_search(df, prompt, tax, ai_matcher)
+            if not matches_df.empty:
+                response = {
+                    "role": "assistant",
+                    "content": "Here are the best matches from the local organization database.",
+                    "matches": [
+                        {
+                            "name": row["Name"],
+                            "reason": reasons.get(row["Name"], row.get("ServiceArea", "")),
+                        }
+                        for _, row in matches_df.head(8).iterrows()
+                    ],
+                }
+            else:
+                try:
+                    web_result = ai_matcher.web_search(prompt)
+                except Exception:
+                    web_result = "I couldn't find a local database match, and the web search is temporarily unavailable."
+                response = {"role": "assistant", "content": web_result}
+        history.append(response)
         with st.chat_message("assistant"):
-            st.write(_("ai_chat_key_needed"))
+            st.write(response["content"])
+            for match in response.get("matches", []):
+                st.markdown(f"**{match['name']}**")
+                if match.get("reason"):
+                    st.caption(match["reason"])
 
 links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
