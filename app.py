@@ -2683,8 +2683,6 @@ with links_col:
             type="primary",
             width="stretch",
         )
-        if ask_ai_clicked:
-            st.toast(_("nav_cta_help"))
     with feedback_col:
         st.markdown(
             f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
@@ -2841,7 +2839,7 @@ with filters_box:
     search = st.text_input(
         _("search_label"), placeholder=_("search_placeholder_main"), key="search"
     )
-    if ask_ai_clicked:
+    if ask_ai_clicked or ai_matcher is None:
         with st.chat_message("assistant"):
             st.markdown("**" + _("nav_cta") + "**")
             if ai_matcher is None:
