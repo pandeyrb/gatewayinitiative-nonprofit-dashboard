@@ -528,6 +528,8 @@ T = {
         "showing_filtered": "Showing {n} of {total} organizations",
         "nav_cta": "Ask AI assistant",
         "nav_cta_help": "Uses the listed organizations and services as context for AI-assisted search.",
+        "ai_chat_key_needed": "api key needed to enable the ai assistant",
+        "ai_chat_placeholder": "type what you need below and the assistant will suggest organizations from the directory",
         "feedback_cta": "Give feedback",
         "missing_org": "Is an organization missing, or is something here wrong? Tell us →",
         "feedback_unset": "Feedback form link not yet configured",
@@ -713,6 +715,8 @@ T = {
         "showing_filtered": "Mostrando {n} de {total} organizaciones",
         "nav_cta": "Preguntar al asistente de IA",
         "nav_cta_help": "Usa las organizaciones y servicios registrados como contexto para la búsqueda asistida por IA.",
+        "ai_chat_key_needed": "se necesita una clave api para activar el asistente de ia",
+        "ai_chat_placeholder": "escriba lo que necesita y el asistente sugerirá organizaciones del directorio",
         "feedback_cta": "Enviar comentarios",
         "missing_org": "¿Falta una organización o hay algo incorrecto? Avísenos →",
         "feedback_unset": "El enlace del formulario aún no está configurado",
@@ -2837,6 +2841,12 @@ with filters_box:
     search = st.text_input(
         _("search_label"), placeholder=_("search_placeholder_main"), key="search"
     )
+    if ask_ai_clicked:
+        with st.chat_message("assistant"):
+            st.markdown("**" + _("nav_cta") + "**")
+            if ai_matcher is None:
+                st.warning(_("ai_chat_key_needed"))
+            st.caption(_("ai_chat_placeholder"))
     if search:
         # Typos are corrected silently by the search; say so, like Google does,
         # so a result for "immigration" doesn't look like a mismatch for "imigration".
