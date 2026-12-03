@@ -2672,13 +2672,15 @@ links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
     ai_col, feedback_col = st.columns([1, 1], vertical_alignment="center")
     with ai_col:
-        st.button(
+        ask_ai_clicked = st.button(
             _("nav_cta"),
             key="ask_ai",
             help=_("nav_cta_help"),
             type="primary",
             width="stretch",
         )
+        if ask_ai_clicked:
+            st.toast(_("nav_cta_help"))
     with feedback_col:
         st.markdown(
             f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
