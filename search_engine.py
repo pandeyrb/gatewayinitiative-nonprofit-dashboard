@@ -3,7 +3,7 @@ Organization search for the GWI dashboard.
 
 Two layers:
   keyword_search  instant word matching; best for org names and exact services
-  ai_match        Gemini reads the whole directory and picks the orgs that fit;
+  ai_match        an LLM reads retrieved directory records and picks the orgs that fit;
                   best for plain-language needs ("I can't pay my rent"),
                   Spanish and typos
 
@@ -367,31 +367,35 @@ search_orgs = keyword_search
 
 
 # ── AI layer ──────────────────────────────────────────────────────────────────
-PROMPT_VERSION = "v3"  # bump when the prompt or model settings change, so cached answers are redone
+PROMPT_VERSION = "v4"  # bump when the prompt or model settings change, so cached answers are redone
 
-PROMPT = """You help residents of Lawrence, Massachusetts find local organizations.
+PROMPT = """You are the Lawrence Community Connector, a direct and professional
+resource navigator for residents of Lawrence, Massachusetts.
 
-Below is a numbered directory. A resident typed a search, in any language, possibly
-with typos, possibly describing their situation rather than naming a service.
+The resident's request may be in English or Spanish and may describe a situation
+instead of naming a service. Use only the numbered local organization records below
+for this step. This is the first source of truth; do not search the web or invent an
+organization, service, phone number, address, website, or form.
 
-Return the organizations that can directly help with what they need, best first,
-at most {limit}. Rules:
-- Only use ids from the directory. Never invent an organization.
-- Judge only from each organization's listed services. Do not assume services
-  that are not listed.
-- Only include organizations that directly offer help with this need. Do not
-  pad the list with loosely related ones (a school's student meals are not food
-  help for the public; general counseling is not domestic violence help).
-  Fewer, better matches are better. If nothing fits, return an empty list.
-- If the search is an organization's name or acronym, return that organization first.
-- For each match, write the reason as one short, plain sentence a resident would
-  understand (at most 15 words), saying what they can get there. Not a list of
-  service names. Same language as the search. Based only on the listing.
+Return the organizations that directly help with the request, best first, at most
+{limit}. Return an empty matches array when none of the records is a useful match.
+Fewer, better matches are preferable to loosely related results. For each match,
+write one short reason in the same language as the resident's request: use English
+for an English request and Spanish only for a Spanish request. Never provide medical,
+legal, or financial advice; point the resident
+to an appropriate listed organization instead.
 
-DIRECTORY
+If the request indicates immediate danger, a severe mental-health crisis, or a need
+for emergency housing tonight, prioritize emergency resources in the records and
+keep the response focused on immediate help.
+
+Return JSON only in this shape:
+{{"matches": [{{"id": 0, "reason": "short plain-language reason"}}]}}
+
+LOCAL ORGANIZATION DATABASE
 {directory}
 
-SEARCH: {query}"""
+RESIDENT REQUEST: {query}"""
 
 
 def directory_text(df: pd.DataFrame, tax) -> str:
@@ -412,13 +416,12 @@ def directory_text(df: pd.DataFrame, tax) -> str:
     return "\n".join(lines)
 
 
-class GeminiMatcher:
-    """Calls Gemini on Vertex AI.
+class OpenAIContextMatcher:
+    """Ranks retrieved database records with an OpenAI-compatible LLM.
 
-    Locally it uses the same .env setup as the crawler:
-    GOOGLE_APPLICATION_CREDENTIALS and GEMINI_PROJECT_ID. On the live site,
-    app.py passes credentials from Streamlit secrets instead. Optional:
-    GEMINI_MODEL (default gemini-2.5-flash), GEMINI_LOCATION (default us-central1).
+    The client is initialized lazily so the app still works without an API key.
+    The caller supplies retrieved directory context; this class never fetches
+    or invents organization data.
 
     Answers are cached in memory, and on disk if cache_path is given, keyed on
     the query, the directory text, the model and the prompt version — so a
@@ -428,43 +431,22 @@ class GeminiMatcher:
     MAX_CACHED = 2000  # in-memory answers kept before starting over
 
     def __init__(self, cache_path: str | None = None, limit: int = 8,
-                 credentials=None, project: str | None = None,
-                 model: str | None = None, location: str | None = None):
+                 api_key: str | None = None, model: str | None = None):
         from dotenv import load_dotenv
-        from google import genai
-        from google.genai import types
+        from openai import OpenAI
 
         load_dotenv()
-        project = project or os.getenv("GEMINI_PROJECT_ID")
-        if not project or not (credentials or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")):
-            raise RuntimeError("Set GOOGLE_APPLICATION_CREDENTIALS and GEMINI_PROJECT_ID in .env")
-        self.client = genai.Client(
-            vertexai=True, project=project, credentials=credentials,
-            location=location or os.getenv("GEMINI_LOCATION", "us-central1"),
-            # A stuck call shouldn't freeze the page; smart_search falls back.
-            http_options=types.HttpOptions(timeout=15_000),
-        )
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-        self.thinking = self._thinking_config(types)
+        key = api_key or os.getenv("OPENAI_API_KEY")
+        if not key:
+            raise RuntimeError("Set OPENAI_API_KEY before enabling AI search")
+        self.client = OpenAI(api_key=key, timeout=15.0)
+        self.model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
         self.limit = limit
         self.cache_path = cache_path
         self.cache: dict[str, list[list]] = {}
         if cache_path and os.path.exists(cache_path):
             with open(cache_path, encoding="utf-8") as fh:
                 self.cache = json.load(fh)
-
-    def _thinking_config(self, types):
-        """Turn the model's "thinking" down. Picking orgs from a list doesn't
-        need it, and it's most of the wait: Gemini 2.5 Flash thinks by default.
-        GEMINI_THINKING=on in .env/secrets restores the model's default."""
-        if os.getenv("GEMINI_THINKING", "").lower() == "on":
-            return None
-        m = self.model.lower()
-        if "2.5-flash" in m:
-            return types.ThinkingConfig(thinking_budget=0)
-        if m.startswith("gemini-3"):
-            return types.ThinkingConfig(thinking_level="LOW")
-        return None
 
     def _key(self, query: str, directory: str) -> str:
         raw = "\n".join([PROMPT_VERSION, self.model, fold(query.strip().lower()), directory])
@@ -481,36 +463,39 @@ class GeminiMatcher:
                     json.dump(self.cache, fh)
         return [(int(i), r) for i, r in self.cache[key]]
 
+    def web_search(self, query: str) -> str:
+        """Search the web only after the local directory has no useful match."""
+        response = self.client.responses.create(
+            model=self.model,
+            tools=[{"type": "web_search_preview"}],
+            input=(
+                "Find current local resources that may help a Lawrence, Massachusetts "
+                f"resident with this request: {query}. Summarize the most useful results "
+                "briefly. Prefer official organization, city, state, or government sites. "
+                "For each result include Organization Name, Phone Number, Address, "
+                "Website, and Links to Required Forms; use NONE when unavailable. "
+                "Do not give medical, legal, or financial advice. Do not invent facts."
+            ),
+        )
+        return response.output_text.strip()
+
     def _ask(self, query: str, directory: str) -> list[list]:
-        from google.genai import types
-        from pydantic import BaseModel
-
-        class Match(BaseModel):
-            id: int
-            reason: str
-
-        class Matches(BaseModel):
-            matches: list[Match]
-
         prompt = PROMPT.format(limit=self.limit, directory=directory, query=query)
         for attempt in range(4):  # back off on rate limits
-            config = types.GenerateContentConfig(
-                temperature=0,
-                response_mime_type="application/json",
-                response_schema=Matches,
-                thinking_config=self.thinking,
-            )
             try:
-                resp = self.client.models.generate_content(
-                    model=self.model, contents=prompt, config=config
+                resp = self.client.chat.completions.create(
+                    model=self.model,
+                    temperature=0,
+                    response_format={"type": "json_object"},
+                    messages=[
+                        {"role": "system", "content": "Return JSON only with a matches array. Never invent records."},
+                        {"role": "user", "content": prompt},
+                    ],
                 )
-                parsed = resp.parsed or Matches.model_validate_json(resp.text)
-                return [[m.id, m.reason] for m in parsed.matches][: self.limit]
+                parsed = json.loads(resp.choices[0].message.content or "{}")
+                return [[m["id"], m.get("reason", "")] for m in parsed.get("matches", [])][: self.limit]
             except Exception as exc:
                 msg = str(exc).lower()
-                if self.thinking is not None and "think" in msg:
-                    self.thinking = None  # this model rejects the setting; use its default
-                    continue
                 if "429" in msg and attempt < 3:
                     time.sleep(2 ** attempt * 5)
                     continue
@@ -519,16 +504,22 @@ class GeminiMatcher:
 
 
 def ai_match(df: pd.DataFrame, query: str, tax, matcher) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Orgs Gemini picked, best first, plus {org name: reason}.
+    """Return LLM-ranked organizations from database-retrieved context.
     Ids that aren't real rows are dropped, so it can't return an invented org."""
-    picks = matcher(query, directory_text(df, tax))
+    retrieved = keyword_search(df, query, tax)
+    if retrieved.empty:
+        retrieved = df
+    retrieved = retrieved.head(40)
+    picks = matcher(query, directory_text(retrieved, tax))
     seen, rows, reasons = set(), [], {}
     for i, reason in picks:
-        if 0 <= i < len(df) and i not in seen:
-            seen.add(i)
-            rows.append(i)
-            reasons[df.iloc[i]["Name"]] = reason.strip()
-    return df.iloc[rows], reasons
+        if 0 <= i < len(retrieved):
+            source_i = retrieved.index[i]
+            if source_i not in seen:
+                seen.add(source_i)
+                rows.append(source_i)
+                reasons[df.loc[source_i, "Name"]] = reason.strip()
+    return df.loc[rows], reasons
 
 
 # ── deciding between them ─────────────────────────────────────────────────────

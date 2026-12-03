@@ -32,7 +32,7 @@ from hours import (
 )
 import search_utils
 from data_source import load_from_supabase, taxonomy_from_code
-from search_engine import GeminiMatcher, smart_search, spelling_fixes
+from search_engine import OpenAIContextMatcher, smart_search, spelling_fixes
 from service_taxonomy import (
     canonical_tags,
     org_categories,
@@ -497,8 +497,6 @@ FONTS_URL = f"https://fonts.googleapis.com/css2?family={_F[1]}&display=swap"
 # Every opening time in this dataset is local to Lawrence, MA.
 LAWRENCE_TZ = ZoneInfo("America/New_York")
 
-GEMINI_GEM_URL = "https://gemini.google.com/gem/ca6a37604b8a?usp=sharing"
-
 # ↓↓↓ PASTE THE GOOGLE FORM LINK HERE ↓↓↓
 # Until this is filled in, the Give Feedback button still renders but is inert
 # and says so on hover, rather than silently linking nowhere.
@@ -510,7 +508,7 @@ T = {
         "search_label": "Or search",
         "search_placeholder": "Name, city, or service…",
         "search_placeholder_main": "Search for food, rent help, ESL… or describe what you need",
-        "search_ai_note": "Longer searches are matched by Google's AI. Please don't include names or personal details.",
+        "search_ai_note": "Longer searches use database context to suggest the best matches. Please don't include names or personal details.",
         "search_hint": "Search by an organization's name, a service such as <i>food pantry</i> or <i>ESL classes</i>, or describe your situation in your own words, in English or Spanish. You can also pick a category below.",
         "search_fixed": "Showing results for {q}",
         "ai_searching": "Finding the best matches…",
@@ -529,7 +527,9 @@ T = {
         "empty_title": "No matches yet",
         "showing_filtered": "Showing {n} of {total} organizations",
         "nav_cta": "Ask AI assistant",
-        "nav_cta_help": "Opens Google Gemini in a new tab. It needs a Google sign-in, and some work and city computers block it.",
+        "nav_cta_help": "Uses the listed organizations and services as context for AI-assisted search.",
+        "ai_chat_key_needed": "An API key is needed to enable the AI assistant.",
+        "ai_chat_placeholder": "Type what you need below. The assistant will check the local organization database first.",
         "feedback_cta": "Give feedback",
         "missing_org": "Is an organization missing, or is something here wrong? Tell us →",
         "feedback_unset": "Feedback form link not yet configured",
@@ -714,7 +714,9 @@ T = {
         "empty_title": "Sin resultados",
         "showing_filtered": "Mostrando {n} de {total} organizaciones",
         "nav_cta": "Preguntar al asistente de IA",
-        "nav_cta_help": "Abre Google Gemini en una pestaña nueva. Requiere iniciar sesión con Google, y algunas computadoras del trabajo o de la ciudad lo bloquean.",
+        "nav_cta_help": "Usa las organizaciones y servicios registrados como contexto para la búsqueda asistida por IA.",
+        "ai_chat_key_needed": "Se necesita una clave de API para activar el asistente de IA.",
+        "ai_chat_placeholder": "Escriba lo que necesita. El asistente consultará primero la base de datos de organizaciones locales.",
         "feedback_cta": "Enviar comentarios",
         "missing_org": "¿Falta una organización o hay algo incorrecto? Avísenos →",
         "feedback_unset": "El enlace del formulario aún no está configurado",
@@ -1510,29 +1512,19 @@ def specific_label(category: str, specific: str, lang: str = "en") -> str:
 def _ai_matcher():
     """The AI search layer, or None to use keyword search only.
 
-    Live site: credentials come from a [gcp_service_account] table in
-    Streamlit secrets. Locally: from .env, like the crawler. Set
+    Live site: the api key comes from Streamlit secrets. Locally: from .env. Set
     AI_SEARCH = false in secrets to turn it off.
     """
     try:
         secrets = st.secrets
         if str(secrets.get("AI_SEARCH", "true")).lower() == "false":
             return None
-        sa = secrets.get("gcp_service_account")
-        model = secrets.get("GEMINI_MODEL")
-        location = secrets.get("GEMINI_LOCATION")
+        api_key = secrets.get("OPENAI_API_KEY")
+        model = secrets.get("OPENAI_MODEL")
     except Exception:
-        sa = model = location = None
+        api_key = model = None
     try:
-        if sa:
-            from google.oauth2 import service_account
-
-            creds = service_account.Credentials.from_service_account_info(
-                dict(sa), scopes=["https://www.googleapis.com/auth/cloud-platform"]
-            )
-            return GeminiMatcher(credentials=creds, project=sa["project_id"],
-                                 model=model, location=location)
-        return GeminiMatcher(model=model, location=location)
+        return OpenAIContextMatcher(api_key=api_key, model=model)
     except Exception:
         return None
 
@@ -2680,17 +2672,98 @@ _ICON_SUN = _SVG.format(w=19, d=(
     '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4'
     'M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'))
 
+@st.dialog("Ask AI assistant")
+def _show_ai_assistant():
+    def _render_match(match):
+        st.markdown(f"**{match['name']}**")
+        st.caption(match.get("reason", ""))
+        st.markdown(
+            f"**Phone:** {match.get('phone', 'NONE')}  \n"
+            f"**Address:** {match.get('address', 'NONE')}  \n"
+            f"**Website:** {match.get('website', 'NONE')}  \n"
+            f"**Required forms:** {match.get('forms', 'NONE')}"
+        )
+
+    if st.session_state.get("_ai_chat_version") != "community-connector-v1":
+        st.session_state["ai_chat_history"] = []
+        st.session_state["_ai_chat_version"] = "community-connector-v1"
+    history = st.session_state.setdefault("ai_chat_history", [])
+    if not history:
+        with st.chat_message("assistant"):
+            if ai_matcher is None:
+                st.write(_("ai_chat_key_needed"))
+            st.caption(_("ai_chat_placeholder"))
+
+    for message in history:
+        with st.chat_message(message["role"]):
+            st.write(message["content"])
+            if message.get("matches"):
+                for match in message["matches"]:
+                    _render_match(match)
+
+    prompt = st.chat_input("Ask about local services.")
+    if prompt:
+        history.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.write(prompt)
+        if ai_matcher is None:
+            response = {"role": "assistant", "content": _("ai_chat_key_needed")}
+        else:
+            matches_df, reasons, _mode = smart_search(df, prompt, tax, ai_matcher)
+            if not matches_df.empty:
+                response = {
+                    "role": "assistant",
+                    "content": "Here are the best matches from the local organization database.",
+                    "matches": [
+                        {
+                            "name": row["Name"],
+                            "reason": reasons.get(row["Name"], row.get("ServiceArea", "")),
+                            "phone": str(row.get("Phone", "")).strip() or "NONE",
+                            "address": ", ".join(
+                                part for part in (
+                                    str(row.get("Address", "")).strip(),
+                                    str(row.get("City", "")).strip(),
+                                    str(row.get("State", "")).strip(),
+                                    str(row.get("Zip", "")).strip(),
+                                ) if part
+                            ) or "NONE",
+                            "website": str(row.get("URL", "")).strip() or "NONE",
+                            "forms": "NONE",
+                        }
+                        for _, row in matches_df.head(8).iterrows()
+                    ],
+                }
+            else:
+                try:
+                    web_result = ai_matcher.web_search(prompt)
+                except Exception:
+                    web_result = "I couldn't find a local database match, and the web search is temporarily unavailable."
+                response = {"role": "assistant", "content": web_result}
+        history.append(response)
+        with st.chat_message("assistant"):
+            st.write(response["content"])
+            for match in response.get("matches", []):
+                _render_match(match)
+
 links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
-    st.markdown(
-        f'<div class="gwi-links">'
-        f'<a href="{GEMINI_GEM_URL}" target="_blank" rel="noopener noreferrer" '
-        f'title="{_("nav_cta_help")}" class="gwi-btn gwi-btn--fill">'
-        f'{_ICON_SPARKLE}<span>{_("nav_cta")}</span>{_ICON_ARROW}</a>'
-        f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
-        f"{_ICON_BUBBLE}<span>{_('feedback_cta')}</span></a></div>",
-        unsafe_allow_html=True,
-    )
+    ai_col, feedback_col = st.columns([1, 1], vertical_alignment="center")
+    with ai_col:
+        ask_ai_clicked = st.button(
+            _("nav_cta"),
+            key="ask_ai",
+            help=_("nav_cta_help"),
+            type="primary",
+            width="stretch",
+        )
+        if ask_ai_clicked:
+            _show_ai_assistant()
+    with feedback_col:
+        st.markdown(
+            f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
+            f"{_ICON_BUBBLE}<span>{_('feedback_cta')}</span></a>",
+            unsafe_allow_html=True,
+        )
 with lang_col, st.container(horizontal=True, horizontal_alignment="right",
                              vertical_alignment="center", gap="small", key="gwi_prefs"):
     lang_choice = st.segmented_control(
@@ -2837,6 +2910,7 @@ with filters_box:
 
     # Search gets a full-width row of its own, so the long placeholder is
     # readable and it reads as the main way in after the five needs.
+    st.markdown('<span id="gwi-search"></span>', unsafe_allow_html=True)
     search = st.text_input(
         _("search_label"), placeholder=_("search_placeholder_main"), key="search"
     )

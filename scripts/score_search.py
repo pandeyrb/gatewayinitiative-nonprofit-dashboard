@@ -31,7 +31,7 @@ os.chdir(ROOT)  # st.secrets looks for .streamlit/ in the working directory
 
 import search_utils  # noqa: E402
 from data_source import load_from_supabase  # noqa: E402
-from search_engine import GeminiMatcher, smart_search  # noqa: E402
+from search_engine import OpenAIContextMatcher, smart_search  # noqa: E402
 
 QUERIES = os.path.join(ROOT, "tests", "search_queries.csv")
 HISTORY = os.path.join(ROOT, "tests", "search_history.csv")
@@ -94,7 +94,7 @@ def main():
 
     df, _locs, tax = load_from_supabase()
     search_utils.ALIAS_GROUPS = tax.alias_groups  # as app.py does
-    matcher = GeminiMatcher(cache_path=AI_CACHE) if args.ai else None
+    matcher = OpenAIContextMatcher(cache_path=AI_CACHE) if args.ai else None
 
     if args.show:
         if args.fresh and matcher:
