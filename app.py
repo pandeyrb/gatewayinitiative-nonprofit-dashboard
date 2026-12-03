@@ -528,8 +528,8 @@ T = {
         "showing_filtered": "Showing {n} of {total} organizations",
         "nav_cta": "Ask AI assistant",
         "nav_cta_help": "Uses the listed organizations and services as context for AI-assisted search.",
-        "ai_chat_key_needed": "api key needed to enable the ai assistant",
-        "ai_chat_placeholder": "type what you need below and the assistant will suggest organizations from the directory",
+        "ai_chat_key_needed": "An API key is needed to enable the AI assistant.",
+        "ai_chat_placeholder": "Type what you need below, and the assistant will suggest organizations from the directory.",
         "feedback_cta": "Give feedback",
         "missing_org": "Is an organization missing, or is something here wrong? Tell us →",
         "feedback_unset": "Feedback form link not yet configured",
@@ -715,8 +715,8 @@ T = {
         "showing_filtered": "Mostrando {n} de {total} organizaciones",
         "nav_cta": "Preguntar al asistente de IA",
         "nav_cta_help": "Usa las organizaciones y servicios registrados como contexto para la búsqueda asistida por IA.",
-        "ai_chat_key_needed": "se necesita una clave api para activar el asistente de ia",
-        "ai_chat_placeholder": "escriba lo que necesita y el asistente sugerirá organizaciones del directorio",
+        "ai_chat_key_needed": "Se necesita una clave de API para activar el asistente de IA.",
+        "ai_chat_placeholder": "Escriba lo que necesita y el asistente sugerirá organizaciones del directorio.",
         "feedback_cta": "Enviar comentarios",
         "missing_org": "¿Falta una organización o hay algo incorrecto? Avísenos →",
         "feedback_unset": "El enlace del formulario aún no está configurado",
@@ -2677,7 +2677,12 @@ def _show_ai_assistant():
     with st.chat_message("assistant"):
         st.write(_("ai_chat_key_needed"))
         st.caption(_("ai_chat_placeholder"))
-    st.chat_input("ask about local services", disabled=ai_matcher is None)
+    prompt = st.chat_input("Ask about local services.")
+    if prompt:
+        with st.chat_message("user"):
+            st.write(prompt)
+        with st.chat_message("assistant"):
+            st.write(_("ai_chat_key_needed"))
 
 links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
