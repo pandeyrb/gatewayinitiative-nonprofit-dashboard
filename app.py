@@ -2673,7 +2673,7 @@ with links_col:
     ai_col, feedback_col = st.columns([1, 1], vertical_alignment="center")
     with ai_col:
         st.button(
-            f'{_ICON_SPARKLE}{_("nav_cta")} {_ICON_ARROW}',
+            _("nav_cta"),
             key="ask_ai",
             help=_("nav_cta_help"),
             type="primary",
