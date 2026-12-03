@@ -2674,6 +2674,16 @@ _ICON_SUN = _SVG.format(w=19, d=(
 
 @st.dialog("Ask AI assistant")
 def _show_ai_assistant():
+    def _render_match(match):
+        st.markdown(f"**{match['name']}**")
+        st.caption(match.get("reason", ""))
+        st.markdown(
+            f"**Phone:** {match.get('phone', 'NONE')}  \n"
+            f"**Address:** {match.get('address', 'NONE')}  \n"
+            f"**Website:** {match.get('website', 'NONE')}  \n"
+            f"**Required forms:** {match.get('forms', 'NONE')}"
+        )
+
     history = st.session_state.setdefault("ai_chat_history", [])
     if not history:
         with st.chat_message("assistant"):
@@ -2686,9 +2696,7 @@ def _show_ai_assistant():
             st.write(message["content"])
             if message.get("matches"):
                 for match in message["matches"]:
-                    st.markdown(f"**{match['name']}**")
-                    if match.get("reason"):
-                        st.caption(match["reason"])
+                    _render_match(match)
 
     prompt = st.chat_input("Ask about local services.")
     if prompt:
@@ -2707,6 +2715,17 @@ def _show_ai_assistant():
                         {
                             "name": row["Name"],
                             "reason": reasons.get(row["Name"], row.get("ServiceArea", "")),
+                            "phone": str(row.get("Phone", "")).strip() or "NONE",
+                            "address": ", ".join(
+                                part for part in (
+                                    str(row.get("Address", "")).strip(),
+                                    str(row.get("City", "")).strip(),
+                                    str(row.get("State", "")).strip(),
+                                    str(row.get("Zip", "")).strip(),
+                                ) if part
+                            ) or "NONE",
+                            "website": str(row.get("URL", "")).strip() or "NONE",
+                            "forms": "NONE",
                         }
                         for _, row in matches_df.head(8).iterrows()
                     ],
@@ -2721,9 +2740,7 @@ def _show_ai_assistant():
         with st.chat_message("assistant"):
             st.write(response["content"])
             for match in response.get("matches", []):
-                st.markdown(f"**{match['name']}**")
-                if match.get("reason"):
-                    st.caption(match["reason"])
+                _render_match(match)
 
 links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:

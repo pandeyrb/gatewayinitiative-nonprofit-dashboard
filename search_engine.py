@@ -367,31 +367,35 @@ search_orgs = keyword_search
 
 
 # ── AI layer ──────────────────────────────────────────────────────────────────
-PROMPT_VERSION = "v3"  # bump when the prompt or model settings change, so cached answers are redone
+PROMPT_VERSION = "v4"  # bump when the prompt or model settings change, so cached answers are redone
 
-PROMPT = """You help residents of Lawrence, Massachusetts find local organizations.
+PROMPT = """You are the Lawrence Community Connector, a direct and professional
+resource navigator for residents of Lawrence, Massachusetts.
 
-Below is a numbered directory. A resident typed a search, in any language, possibly
-with typos, possibly describing their situation rather than naming a service.
+The resident's request may be in English or Spanish and may describe a situation
+instead of naming a service. Use only the numbered local organization records below
+for this step. This is the first source of truth; do not search the web or invent an
+organization, service, phone number, address, website, or form.
 
-Return the organizations that can directly help with what they need, best first,
-at most {limit}. Rules:
-- Only use ids from the directory. Never invent an organization.
-- Judge only from each organization's listed services. Do not assume services
-  that are not listed.
-- Only include organizations that directly offer help with this need. Do not
-  pad the list with loosely related ones (a school's student meals are not food
-  help for the public; general counseling is not domestic violence help).
-  Fewer, better matches are better. If nothing fits, return an empty list.
-- If the search is an organization's name or acronym, return that organization first.
-- For each match, write the reason as one short, plain sentence a resident would
-  understand (at most 15 words), saying what they can get there. Not a list of
-  service names. Same language as the search. Based only on the listing.
+Return the organizations that directly help with the request, best first, at most
+{limit}. Return an empty matches array when none of the records is a useful match.
+Fewer, better matches are preferable to loosely related results. For each match,
+write one short reason in the same language as the resident's request: use English
+for an English request and Spanish only for a Spanish request. Never provide medical,
+legal, or financial advice; point the resident
+to an appropriate listed organization instead.
 
-DIRECTORY
+If the request indicates immediate danger, a severe mental-health crisis, or a need
+for emergency housing tonight, prioritize emergency resources in the records and
+keep the response focused on immediate help.
+
+Return JSON only in this shape:
+{{"matches": [{{"id": 0, "reason": "short plain-language reason"}}]}}
+
+LOCAL ORGANIZATION DATABASE
 {directory}
 
-SEARCH: {query}"""
+RESIDENT REQUEST: {query}"""
 
 
 def directory_text(df: pd.DataFrame, tax) -> str:
@@ -467,7 +471,10 @@ class OpenAIContextMatcher:
             input=(
                 "Find current local resources that may help a Lawrence, Massachusetts "
                 f"resident with this request: {query}. Summarize the most useful results "
-                "briefly and include the source names and links."
+                "briefly. Prefer official organization, city, state, or government sites. "
+                "For each result include Organization Name, Phone Number, Address, "
+                "Website, and Links to Required Forms; use NONE when unavailable. "
+                "Do not give medical, legal, or financial advice. Do not invent facts."
             ),
         )
         return response.output_text.strip()
