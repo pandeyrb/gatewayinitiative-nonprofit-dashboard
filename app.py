@@ -2672,6 +2672,13 @@ _ICON_SUN = _SVG.format(w=19, d=(
     '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4'
     'M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'))
 
+@st.dialog("Ask AI assistant")
+def _show_ai_assistant():
+    with st.chat_message("assistant"):
+        st.write(_("ai_chat_key_needed"))
+        st.caption(_("ai_chat_placeholder"))
+    st.chat_input("ask about local services", disabled=ai_matcher is None)
+
 links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
     ai_col, feedback_col = st.columns([1, 1], vertical_alignment="center")
@@ -2683,6 +2690,8 @@ with links_col:
             type="primary",
             width="stretch",
         )
+        if ask_ai_clicked:
+            _show_ai_assistant()
     with feedback_col:
         st.markdown(
             f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
@@ -2839,12 +2848,6 @@ with filters_box:
     search = st.text_input(
         _("search_label"), placeholder=_("search_placeholder_main"), key="search"
     )
-    if ask_ai_clicked or ai_matcher is None:
-        with st.chat_message("assistant"):
-            st.markdown("**" + _("nav_cta") + "**")
-            if ai_matcher is None:
-                st.warning(_("ai_chat_key_needed"))
-            st.caption(_("ai_chat_placeholder"))
     if search:
         # Typos are corrected silently by the search; say so, like Google does,
         # so a result for "immigration" doesn't look like a mismatch for "imigration".
