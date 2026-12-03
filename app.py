@@ -2670,15 +2670,21 @@ _ICON_SUN = _SVG.format(w=19, d=(
 
 links_col, lang_col = st.columns([8, 3], vertical_alignment="center")
 with links_col:
-    st.markdown(
-        f'<div class="gwi-links">'
-        f'<a href="#gwi-search" title="{_("nav_cta_help")}" class="gwi-btn gwi-btn--fill">'
-        f'{_ICON_SPARKLE}<span>{_("nav_cta")}</span>{_ICON_ARROW}'
-        f'</a>'
-        f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
-        f"{_ICON_BUBBLE}<span>{_('feedback_cta')}</span></a></div>",
-        unsafe_allow_html=True,
-    )
+    ai_col, feedback_col = st.columns([1, 1], vertical_alignment="center")
+    with ai_col:
+        st.button(
+            f'{_ICON_SPARKLE}{_("nav_cta")} {_ICON_ARROW}',
+            key="ask_ai",
+            help=_("nav_cta_help"),
+            type="primary",
+            width="stretch",
+        )
+    with feedback_col:
+        st.markdown(
+            f'<a {feedback_attrs} class="gwi-btn gwi-btn--tint" style="{feedback_extra}">'
+            f"{_ICON_BUBBLE}<span>{_('feedback_cta')}</span></a>",
+            unsafe_allow_html=True,
+        )
 with lang_col, st.container(horizontal=True, horizontal_alignment="right",
                              vertical_alignment="center", gap="small", key="gwi_prefs"):
     lang_choice = st.segmented_control(
