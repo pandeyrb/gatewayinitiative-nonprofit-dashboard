@@ -245,10 +245,7 @@ _POPUP_CSS = """
 .gwi-pin{position:relative;transform-origin:50% 100%;transition:transform .15s ease}
 .gwi-pin-in{animation:gwiFade .22s ease-out}
 @keyframes gwiFade{from{opacity:0}to{opacity:1}}
-.gwi-count{position:absolute;top:-5px;right:-9px;min-width:17px;height:17px;
-  padding:0 4px;box-sizing:border-box;border-radius:999px;background:__BRAND_DARK__;
-  color:#fff;border:2px solid #fff;font:700 10px/13px __FONT__;text-align:center;
-  box-shadow:0 1px 3px rgba(0,0,0,.3)}
+/* The count badge on a pin is styled in _MAP_CSS, which the map loads. */
 .gwi-hi>.gwi-pin{transform:scale(1.3)}
 .gwi-hi{z-index:10000!important}
 
@@ -272,7 +269,7 @@ _POPUP_CSS = """
 .leaflet-marker-icon{transition:opacity .2s ease}
 .gwi-dim{opacity:0!important;pointer-events:none!important}
 .gwi-focus{filter:drop-shadow(0 0 7px rgba(24,32,44,.35))}
-.gwi-focus .gwi-count{display:none}
+.gwi-focus .gwi-pin-count{display:none}
 
 </style>
 """
@@ -1571,7 +1568,8 @@ def _pin_svg(
             f'stroke-width="2"/>'
             f'<circle cx="16" cy="16" r="7" fill="white" opacity="0.85"/>'
         )
-    bubble = f'<span class="gwi-count">{count}</span>' if count > 1 else ""
+    # Not "gwi-count": the page uses that class for its "Showing N of 65" line.
+    bubble = f'<span class="gwi-pin-count">{count}</span>' if count > 1 else ""
     cls = "gwi-pin gwi-pin-in" if fade else "gwi-pin"
     return (
         f'<div class="{cls}" style="width:25px;height:41px;">'
@@ -3409,7 +3407,13 @@ _MAP_CSS = """<style>
 .leaflet-control-attribution{font-size:10px!important}
 .leaflet-tooltip{display:none!important}
 .gwi-mk{position:relative;width:25px;height:41px}
+.gwi-pin{position:relative}
 .gwi-mk .gwi-pin{transform-origin:50% 100%;transition:transform .22s cubic-bezier(.34,1.56,.64,1),filter .2s ease}
+/* How many places an org runs, on the pin's shoulder (_pin_svg). */
+.gwi-pin-count{position:absolute;top:-5px;right:-9px;min-width:17px;height:17px;
+  padding:0 4px;box-sizing:border-box;border-radius:999px;background:__INK__;
+  color:#fff;border:2px solid #ffffff;font:700 10px/13px __FONT__;text-align:center;
+  box-shadow:0 1px 3px rgba(0,0,0,.3);pointer-events:none}
 .gwi-callout{position:absolute;left:50%;bottom:48px;transform:translate(-50%,6px) scale(.96);opacity:0;
   pointer-events:none;white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis;
   background:#ffffff;color:__INK__;font:600 13px/1.25 __FONT__;padding:7px 11px;border-radius:12px;
@@ -3441,6 +3445,7 @@ _MAP_DARK_CSS = "<style>" + _dark("""
 .gwi-pin path[stroke="__ACCENT__"]{stroke:#5ec5b9}
 .gwi-pin text[fill="__ACCENT__"]{fill:#2a9086}
 .gwi-callout,.gwi-callout::after{box-shadow:0 6px 20px rgba(0,0,0,.6)}
+.gwi-pin-count{background:#ecf1f2;color:#0d1214;border-color:#0d1214;box-shadow:0 1px 3px rgba(0,0,0,.6)}
 """.replace("__ACCENT__", ACCENT)) + "</style>"
 
 
