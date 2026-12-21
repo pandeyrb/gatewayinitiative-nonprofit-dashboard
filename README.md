@@ -32,6 +32,16 @@ SUPABASE_KEY = "..."          # the public (publishable) key
 
 Without that file it falls back to the CSVs in `data/`.
 
+The AI layer needs either a `[gcp_service_account]` table in the same file
+(optional: `GEMINI_MODEL`, `GEMINI_LOCATION`) or `GOOGLE_APPLICATION_CREDENTIALS`
+and `GEMINI_PROJECT_ID` in the environment. Without them search is keyword only.
+
+**Is the live site on Supabase, with AI search on?** The server log says, once
+per start: `data source: ...` and `AI search: on/off`, with which settings were
+found (never their values). Each search adds a line with how it was answered:
+`search: mode=ai` or `mode=keyword (AI failed: <error>)`. The search text is
+not logged; it is in Supabase's `search_log`.
+
 ## Where the data lives
 
 **Supabase is the source of truth.** Edits made there (in the Table Editor or

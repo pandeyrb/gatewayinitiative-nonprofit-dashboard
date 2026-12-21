@@ -307,6 +307,17 @@ except ImportError:  # search still works, correcting as it did before
     log.warning("wordfreq is not installed: real words may be spell-corrected")
 
 
+_SECRETISH = re.compile(
+    r"-----BEGIN[^-]*-----.*?-----END[^-]*-----|AIza[\w-]{20,}|ya29\.[\w.-]+|[A-Za-z0-9_\-]{40,}", re.S)
+
+
+def describe_error(exc: BaseException, limit: int = 300) -> str:
+    """An exception as one log-safe line: its class and the start of its
+    message, with anything shaped like a key or token blanked out."""
+    msg = _SECRETISH.sub("[redacted]", " ".join(str(exc).split()))
+    return f"{type(exc).__name__}: {msg[:limit]}"
+
+
 @functools.lru_cache(maxsize=4096)
 def is_real_word(word: str) -> bool:
     """True if `word` is a common English or Spanish word (accents optional)."""
@@ -645,8 +656,10 @@ def smart_search(df: pd.DataFrame, query: str, tax, matcher=None):
 
     try:
         ai, reasons = ai_match(df, query, tax, matcher)
-    except Exception:
-        return kw, {}, "keyword (AI failed)"
+    except Exception as exc:
+        # Still never breaks search, but now says so in the server log.
+        log.warning("AI search failed, showing keyword results. %s", describe_error(exc))
+        return kw, {}, f"keyword (AI failed: {type(exc).__name__})"
     if ai.empty:
         return kw, {}, "keyword (AI found nothing)"
 

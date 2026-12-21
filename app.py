@@ -6,8 +6,10 @@ Run:  streamlit run app.py
 import hashlib
 import html
 import json
+import logging
 import os
 import re
+import sys
 import unicodedata
 
 from datetime import datetime, timedelta
@@ -32,7 +34,25 @@ from hours import (
 )
 import search_utils
 from data_source import CSV_PATH, load_from_csv, load_from_supabase
-from search_engine import GeminiMatcher, matched_services, smart_search, spelling_fixes
+from search_engine import GeminiMatcher, describe_error, matched_services, smart_search, spelling_fixes
+
+# Server log (Render's Logs tab): which data and search the site runs on, and
+# how each search was answered. Never secrets, never what was searched.
+# app.py reruns on every click, so the handler is added once per process.
+log = logging.getLogger("gwi")
+if not log.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    log.addHandler(_handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+
+@st.cache_resource
+def _log_once(message: str) -> None:
+    """Log a setup message once per server process, not on every rerun."""
+    log.info(message)
+
 
 # CartoDB's free basemap tiles (Positron, Voyager, etc.) now require an API
 # key, and folium's "CartoDB positron" alias points at that gated endpoint.
@@ -1362,8 +1382,12 @@ def load_lawrence_boundary(path: str) -> dict | None:
 # data_source.py, so scripts/score_search.py scores the same data.
 try:
     DATA_SOURCE = str(st.secrets.get("DATA_SOURCE", "csv")).lower()
-except Exception:
+    _why_source = "DATA_SOURCE in Streamlit secrets" if "DATA_SOURCE" in st.secrets else "DATA_SOURCE not set in Streamlit secrets"
+except Exception as _exc:
     DATA_SOURCE = "csv"
+    _why_source = f"no Streamlit secrets ({type(_exc).__name__})"
+_log_once(f"data source: {DATA_SOURCE} ({_why_source})"
+          + ("; the seed CSVs are out of date" if DATA_SOURCE != "supabase" else ""))
 
 if DATA_SOURCE == "supabase":
     try:
@@ -1417,15 +1441,25 @@ def _ai_matcher():
     Streamlit secrets. Locally: from .env, like the crawler. Set
     AI_SEARCH = false in secrets to turn it off.
     """
+    have_secrets = True
     try:
         secrets = st.secrets
         if str(secrets.get("AI_SEARCH", "true")).lower() == "false":
+            log.info("AI search: off (AI_SEARCH = false in secrets)")
             return None
         sa = secrets.get("gcp_service_account")
         model = secrets.get("GEMINI_MODEL")
         location = secrets.get("GEMINI_LOCATION")
     except Exception:
+        have_secrets = False
         sa = model = location = None
+    # What was found, never the values, so the log says what is missing.
+    gac = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+    found = (f"Streamlit secrets file: {'yes' if have_secrets else 'no'}; "
+             f"[gcp_service_account] in secrets: {'yes' if sa else 'no'}; "
+             f"GEMINI_PROJECT_ID env: {'yes' if os.getenv('GEMINI_PROJECT_ID') else 'no'}; "
+             f"GOOGLE_APPLICATION_CREDENTIALS env: "
+             f"{('yes, file exists' if os.path.exists(gac) else 'yes, but no file there') if gac else 'no'}")
     try:
         if sa:
             from google.oauth2 import service_account
@@ -1433,11 +1467,16 @@ def _ai_matcher():
             creds = service_account.Credentials.from_service_account_info(
                 dict(sa), scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
-            return GeminiMatcher(credentials=creds, project=sa["project_id"],
-                                 model=model, location=location)
-        return GeminiMatcher(model=model, location=location)
-    except Exception:
+            matcher = GeminiMatcher(credentials=creds, project=sa["project_id"],
+                                    model=model, location=location)
+        else:
+            matcher = GeminiMatcher(model=model, location=location)
+    except Exception as exc:
+        log.warning("AI search: off, keyword search only. %s. Found: %s", describe_error(exc), found)
         return None
+    log.info("AI search: on (model %s, credentials from %s)", matcher.model,
+             "[gcp_service_account] in secrets" if sa else "GOOGLE_APPLICATION_CREDENTIALS")
+    return matcher
 
 
 ai_matcher = _ai_matcher()
@@ -2880,6 +2919,12 @@ if search:
     filtered, search_reasons, _search_mode = smart_search(
         filtered, search, tax, ai_matcher
     )
+    if st.session_state.get("_last_q") != _q_key:
+        # How each new search was answered. Not the search itself: that is in
+        # search_log, and people type personal details into search boxes.
+        log.info("search: mode=%s, results=%d, reasons=%d, words=%d, lang=%s",
+                 _search_mode, len(filtered), len(search_reasons),
+                 len(search.split()), st.session_state["lang"])
     st.session_state["_last_q"] = _q_key
     _loading.empty()
 
