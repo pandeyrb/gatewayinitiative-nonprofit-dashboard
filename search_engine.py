@@ -12,8 +12,10 @@ call into this file, so the score always measures what the site runs.
 """
 
 import difflib
+import functools
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -289,14 +291,46 @@ def _index(df: pd.DataFrame, tax) -> _Index:
     return _INDEX_CACHE[key]
 
 
+log = logging.getLogger("gwi.search")
+
+# A real English or Spanish word is never "corrected" just because the
+# directory doesn't use it: "no puedo pagar la renta" became "no puede pagar
+# la renta" and found the basketball program "Si se puede!". Real means at
+# least once per million words (Zipf 3) in wordfreq's English or Spanish
+# list; the typos in tests/search_queries.csv all score 0 to 1.3. The small
+# lists (29,000 English and 35,000 Spanish words) cost about 8 MB of memory.
+REAL_WORD_ZIPF = 3.0
+try:
+    from wordfreq import zipf_frequency as _zipf
+except ImportError:  # search still works, correcting as it did before
+    _zipf = None
+    log.warning("wordfreq is not installed: real words may be spell-corrected")
+
+
+@functools.lru_cache(maxsize=4096)
+def is_real_word(word: str) -> bool:
+    """True if `word` is a common English or Spanish word (accents optional)."""
+    if _zipf is None or not word:
+        return False
+    return max(_zipf(word, "en", wordlist="small"), _zipf(word, "es", wordlist="small")) >= REAL_WORD_ZIPF
+
+
+_LETTERS = re.compile(r"[^\W\d_]+")
+
+
 def correct_query(query: str, idx: "_Index") -> tuple[str, dict[str, str]]:
-    """Fix words that aren't in the directory: 'imigration' -> 'immigration'.
-    Returns the corrected query and {typed: corrected}."""
+    """Fix words that aren't in the directory and aren't real words either:
+    'imigration' -> 'immigration'. Returns the corrected query and
+    {typed: corrected}."""
+    # The words as typed, accents and all, to look up alongside the folded form.
+    typed = {fold(w): w for w in _LETTERS.findall(str(query).lower())}
     fixes: dict[str, str] = {}
     out = []
     for w in _words(query):
         known = w in idx.vocab_set or stem(w) in idx.vocab_stems
-        if len(w) >= 4 and w not in STOPWORDS and not known:
+        if len(w) >= 4 and w not in STOPWORDS and not known and not (
+            is_real_word(w) or is_real_word(typed.get(w, w))
+        ):
             # 0.85 keeps "scared" from becoming "care" while still fixing
             # "tutering", "shleter", "imigration"; five-letter swaps ("chlid") need 0.8.
             cutoff = 0.85 if len(w) >= 6 else 0.8 if len(w) == 5 else 0.85

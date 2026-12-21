@@ -4,3 +4,5 @@ date,mode,queries,hit_at_5,avg_found,zero_results,note
 2026-10-08,ai,48,48,0.95,0,v1 + ranking for broad searches
 2026-10-09,keyword,48,48,0.99,0,"ranked keyword engine: needs dictionary, stopwords, typo fix, scoring (holdout set: 28/28)"
 2026-10-09,ai,48,48,0.97,0,"ranked keyword engine + AI (holdout set: 28/28)"
+2026-12-21,keyword,48,48,0.99,0,"[seed CSVs] baseline before the sswr-fixes changes, e464512 (holdout set: 28/28)"
+2026-12-21,keyword,50,50,0.99,0,"[seed CSVs] real English/Spanish words are not spell-corrected; 2 Spanish rent queries added (holdout set: 28/28, no query worse)"
