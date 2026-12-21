@@ -991,8 +991,13 @@ st.markdown(
   header[data-testid="stHeader"] {{ background:transparent; }}
   .stApp a {{ color:{ACCENT}; text-underline-offset:3px; }}
 
-  .block-container {{ padding-top:2.25rem; padding-bottom:3rem; max-width:1240px; }}
+  .block-container {{ padding-top:1.5rem; padding-bottom:3rem; max-width:1240px; }}
   h1,h2,h3,h4,h5,h6 {{ color:{INK} !important; line-height:1.2; }}
+  /* Each st.markdown("<style>…") is a page element too: no height, but the
+     page's column puts a 16px gap after it, and three of them sit above the
+     top bar. A style sheet applies without a box, so they get none. */
+  [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:first-child):not(:has([data-testid="stMarkdownContainer"] > :not(style))) {{
+    display:none; }}
 
   /* ── top bar ── */
   /* Apple-style capsule buttons: one filled (the main action), one tinted. */
@@ -1019,6 +1024,8 @@ st.markdown(
   .st-key-gwi_prefs {{ flex-wrap:nowrap !important; }}
   .st-key-gwi_prefs [data-testid="stElementContainer"] {{ width:auto !important; }}
   .st-key-gwi_theme_js {{ position:absolute !important; width:0; height:0; overflow:hidden; opacity:0; pointer-events:none; }}
+  /* Its wrapper too, or it keeps a gap under the top bar. */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-gwi_theme_js) {{ position:absolute; width:0; height:0; overflow:hidden; }}
   /* Light / dark: a round button beside the language switch. */
   .gwi-theme-btn {{ display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px;
     border-radius:50%; border:1px solid {BORDER}; background:{BG_WHITE}; color:{INK}; cursor:pointer;
@@ -1031,7 +1038,7 @@ st.markdown(
 
   /* ── hero ── */
   .gwi-hero {{ display:grid; grid-template-columns:1.2fr 1fr; min-height:330px;
-    border-radius:20px; overflow:hidden; margin:10px 0 0;
+    border-radius:20px; overflow:hidden; margin:18px 0 0;
     background:{ACCENT_DEEP};
     box-shadow:0 18px 40px -24px rgba(19,35,42,.55); }}
   .gwi-hero-tx {{ display:flex; flex-direction:column; justify-content:space-between;
@@ -1052,7 +1059,7 @@ st.markdown(
   /* ── the finder card ── */
   .st-key-gwi_filters {{
     background:{BG_WHITE}; border:1px solid {BORDER}; border-radius:18px;
-    padding:24px 26px 14px; margin:-64px 28px 0; position:relative; z-index:2;
+    padding:24px 26px 14px; margin:-48px 28px 0; position:relative; z-index:2;
     width:calc(100% - 56px) !important;
     box-shadow:0 20px 40px -24px rgba(19,35,42,.35); }}
   .gwi-q {{ font-size:19px; font-weight:650; letter-spacing:-.01em;
@@ -1296,7 +1303,7 @@ st.markdown(
     .gwi-stat {{ display:flex; align-items:baseline; gap:6px; }}
     .gwi-stat b {{ font-size:17px; }}
     .gwi-stat span {{ font-size:13px; margin-top:0; }}
-    .st-key-gwi_filters {{ margin:-52px 10px 0; padding:18px 16px 8px;
+    .st-key-gwi_filters {{ margin:-36px 10px 0; padding:18px 16px 8px;
       width:calc(100% - 20px) !important; }}
     .gwi-q {{ font-size:17px; }}
     .st-key-gwi_chips [data-testid="stHorizontalBlock"] {{
