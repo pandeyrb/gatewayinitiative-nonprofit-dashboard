@@ -3399,6 +3399,27 @@ def _week_html(hours: str) -> str:
     return "".join(blocks)
 
 
+def _site_tel(loc: dict) -> str:
+    """A site's own phone as a tap-to-call link, or "" when it has none.
+
+    Sites often have their own line (Lazarus House's shelter intake, each
+    GLCAC program, each clinic), different from the org's main number in the
+    card's Call button. A cell that isn't a dialable US number is shown as
+    written, unlinked.
+    """
+    raw = str(loc.get("Phone", "") or "").strip()
+    if not raw:
+        return ""
+    text = _format_phone(raw)
+    digits = re.sub(r"\D", "", text)
+    if len(digits) != 10:
+        return f'<span class="gwi-loc-tel">{html.escape(text)}</span>'
+    where = loc.get("LocationName", "").strip() or loc.get("ServicesHere", "").strip()
+    label = f'{_("loc_call")}: {where}' if where else _("loc_call")
+    return (f'<a class="gwi-loc-tel" href="tel:+1{digits}" aria-label="{html.escape(label)}, '
+            f'{html.escape(text)}">{html.escape(text)}</a>')
+
+
 def _place_card_html(row) -> str:
     """One place in full, read top to bottom: what it is, whether it's open,
     how to reach it, what you can get there and where."""
@@ -3484,13 +3505,18 @@ def _place_card_html(row) -> str:
                 title = _group_title(sites)
                 body = (f'<span>{esc(_("loc_programs").format(n=len(sites)))}</span>'
                         '<ul class="gwi-loc-progs">'
-                        + "".join(f'<li>{esc(s.get("LocationName", "").strip() or s.get("ServicesHere", "").strip())}</li>'
+                        + "".join("<li>" + " · ".join(x for x in (
+                                      esc(s.get("LocationName", "").strip() or s.get("ServicesHere", "").strip()),
+                                      _site_tel(s)) if x) + "</li>"
                                   for s in sites)
                         + "</ul>")
             else:
                 title = head.get("LocationName", "").strip() or addr
                 body = (f'<span>{esc(head["ServicesHere"].strip())}</span>'
                         if head.get("ServicesHere", "").strip() else "")
+                tel = _site_tel(head)
+                if tel:
+                    body += f'<span>{tel}</span>'
             items.append(
                 f'<li>{mark}<div><b>{esc(title)}</b>{body}'
                 + (f'<span>{esc(addr)} · <a href="{_directions_url_address(head)}" target="_blank" '
@@ -3981,6 +4007,7 @@ _EXPLORE_CSS = """
 .gwi-loc-n--none { border-style:dashed; border-color:__MUTED__; }
 .gwi-locs .gwi-loc-progs { list-style:disc; margin:2px 0 3px; padding-left:18px; display:grid; gap:1px; }
 .gwi-locs .gwi-loc-progs li { display:list-item; font-size:13px; color:__MID__; }
+.gwi-locs .gwi-loc-tel { white-space:nowrap; font-weight:600; font-variant-numeric:tabular-nums; }
 .gwi-place-reports { font-size:13.5px !important; color:__MUTED__; }
 
 /* Under the map: what the pin colours mean, with today's counts. */
