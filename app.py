@@ -32,7 +32,7 @@ from hours import (
 )
 import search_utils
 from data_source import CSV_PATH, load_from_csv, load_from_supabase
-from search_engine import GeminiMatcher, smart_search, spelling_fixes
+from search_engine import GeminiMatcher, matched_services, smart_search, spelling_fixes
 
 # CartoDB's free basemap tiles (Positron, Voyager, etc.) now require an API
 # key, and folium's "CartoDB positron" alias points at that gated endpoint.
@@ -2912,6 +2912,24 @@ if open_now_only:
         )
     ]
 
+# What each result matched on, for the label on its card (_kind): a service
+# picked in the filters, else the service the search matched, else the org's
+# service in a picked category.
+matched_svc: dict[str, tuple[str, str]] = {}
+if search:
+    _names = set(filtered["Name"])
+    matched_svc = {n: p for n, p in matched_services(df, search, tax).items() if n in _names}
+if sel_cats:
+    for _ix, _r in filtered.iterrows():
+        _picked = [(c, s) for c in sel_cats for s in svc_by_cat.get(c, []) if (c, s) in _r["Specifics"]]
+        if _picked:
+            matched_svc[_r["Name"]] = _picked[0]
+        elif _r["Name"] not in matched_svc:
+            _c = next((c for c in sel_cats if c in _r["Categories"] and not svc_by_cat.get(c)), None)
+            if _c:
+                _own = [s for s in SPECIFIC_ORDER.get(_c, []) if (_c, s) in _r["Specifics"]]
+                matched_svc[_r["Name"]] = (_c, _own[0] if _own else "")
+
 n_filtered = len(filtered)
 n_total = len(df)
 has_filters = bool(search or sel_cats or sel_org_type != "All" or open_now_only)
@@ -3165,19 +3183,38 @@ def _monogram(row, large: bool = False) -> str:
 def _main_cat(row) -> str | None:
     """The kind of help an org offers most: the category holding most of its
     services (ties go to the more urgent one). Its first category in urgency
-    order would call a soccer program "Health care" for one health class."""
+    order would call a soccer program "Health care" for one health class.
+
+    Counted over the org's own services, not its distinct specific services:
+    Notre Dame Education Center's nursing-assistant, home-health-aide and
+    CPR courses are one specific service ("Health & Care Careers"), and
+    counted once they tied with its single ESOL and citizenship classes."""
     cats = list(row.get("Categories") or [])
     if not cats:
         return None
-    counts: dict[str, int] = {}
-    for c, _s in row.get("Specifics") or []:
-        counts[c] = counts.get(c, 0) + 1
+    counts = row.get("CatCounts")
+    if not isinstance(counts, dict):
+        counts = {}
+        for c, _s in row.get("Specifics") or []:
+            counts[c] = counts.get(c, 0) + 1
     return max(cats, key=lambda c: (counts.get(c, 0), -cats.index(c)))
 
 
 def _main_kind(row) -> str:
     c = _main_cat(row)
     return category_label(c, st.session_state["lang"]) if c else _org_type_label(str(row.get("OrgType", "")))
+
+
+def _kind(row) -> str:
+    """The label under an org's name: the service it matched the search or
+    filter on (Lazarus House is "Emergency Shelter" in a shelter search),
+    otherwise the kind of help it offers most."""
+    hit = matched_svc.get(str(row["Name"]))
+    if not hit:
+        return _main_kind(row)
+    c, s = hit
+    lang = st.session_state["lang"]
+    return specific_label(c, s, lang) if s else category_label(c, lang)
 
 
 def _status_parts(hours: str) -> tuple[str, str, str]:
@@ -3275,7 +3312,7 @@ def _today_strip(hours: str, labels: bool = False) -> str:
 def _row_html(row, miles: float | None, selected: bool) -> str:
     esc = html.escape
     name = str(row["Name"])
-    meta = " · ".join(p for p in (_main_kind(row), str(row.get("City", "")).strip()) if p)
+    meta = " · ".join(p for p in (_kind(row), str(row.get("City", "")).strip()) if p)
     dist = f'<span class="gwi-row-dist">{esc(_("miles").format(d=f"{miles:.1f}"))}</span>' if miles is not None else ""
     why = (f'<p class="gwi-row-why">{_ICON_SPARKLE.replace("18", "12")}{esc(search_reasons[name])}</p>'
            if name in search_reasons else "")
@@ -3325,7 +3362,7 @@ def _place_card_html(row) -> str:
     hours = str(row.get("Hours", "")).strip()
     checked = _checked_label(row.get("HoursVerifiedOn")) if hours else ""
     bg, ink = MONO_BG, MONO_INK
-    meta = " · ".join(p for p in (_main_kind(row), str(row.get("City", "")).strip()) if p)
+    meta = " · ".join(p for p in (_kind(row), str(row.get("City", "")).strip()) if p)
 
     acts = []
     phone = str(row.get("Phone", "")).strip()

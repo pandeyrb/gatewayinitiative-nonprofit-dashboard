@@ -56,6 +56,13 @@ def _s(v) -> str:
     return "" if v is None else str(v)
 
 
+def _count(items) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for x in items:
+        out[x] = out.get(x, 0) + 1
+    return out
+
+
 def _zip(v) -> str:
     z = _s(v).strip()
     return z.zfill(5) if z.isdigit() and len(z) < 5 else z
@@ -109,6 +116,12 @@ def load_orgs_csv(path: str = CSV_PATH) -> pd.DataFrame:
     )
     df["Specifics"] = df.apply(
         lambda r: taxo.specifics_for(r["SvcTagList"] or r["SvcList"]), axis=1
+    )
+    # How many of the org's own services sit in each category, for the label
+    # on its card (app.py's _main_cat).
+    df["CatCounts"] = df.apply(
+        lambda r: _count([c for t in (r["SvcTagList"] or r["SvcList"]) for c in taxo.categories_for(t)]),
+        axis=1,
     )
 
     df = df.rename(
@@ -253,10 +266,12 @@ def load_from_supabase() -> tuple[pd.DataFrame, dict[str, list[dict]], Taxonomy]
             specifics_by_org.setdefault(oid, set()).add(spec_pair[r["specific_service_id"]])
 
     cats_by_org: dict[int, set[str]] = {}
+    cat_hits_by_org: dict[int, list[str]] = {}  # one entry per (service, category)
     for r in svc_cats:
         oid = svc_org.get(r["service_id"])
         if oid is not None:
             cats_by_org.setdefault(oid, set()).add(cat_name[r["category_id"]])
+            cat_hits_by_org.setdefault(oid, []).append(cat_name[r["category_id"]])
 
     locs_by_org: dict[int, list[dict]] = {}
     for l in locs:
@@ -305,6 +320,9 @@ def load_from_supabase() -> tuple[pd.DataFrame, dict[str, list[dict]], Taxonomy]
             "SvcCanonical": taxo.canonical_tags(raw or svc_area),
             "Categories": sorted(cats_by_org.get(o["id"], set()), key=cat_rank.get),
             "Specifics": specifics_by_org.get(o["id"], set()),
+            # How many of the org's own services sit in each category, for
+            # the label on its card (app.py's _main_cat).
+            "CatCounts": _count(cat_hits_by_org.get(o["id"], [])),
         })
     df = pd.DataFrame(rows)
     df["Latitude"] = pd.to_numeric(df["Latitude"], errors="coerce")

@@ -309,17 +309,24 @@ def correct_query(query: str, idx: "_Index") -> tuple[str, dict[str, str]]:
     return " ".join(out), fixes
 
 
-def rank(df: pd.DataFrame, query: str, tax) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Orgs matching the search, best first, plus any spelling corrections."""
-    if not query.strip() or df.empty:
-        return df, {}
-    idx = _index(df, tax)
+def _query_terms(query: str, idx: "_Index") -> tuple[str, dict[str, str], set[str], list[list[str]]]:
+    """(corrected query, {typed: corrected}, stemmed search terms, the service
+    lists of every need the search names)."""
     fixed, fixes = correct_query(query, idx)
     words = [w for w in _words(fixed) if w not in STOPWORDS]
     terms = {stem(w) for w in words}
     if not terms:  # only filler words: fall back to the whole query
         terms = _toks(fixed)
     needs = [services for stems, services in _NEED_STEMS if stems & terms]
+    return fixed, fixes, terms, needs
+
+
+def rank(df: pd.DataFrame, query: str, tax) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Orgs matching the search, best first, plus any spelling corrections."""
+    if not query.strip() or df.empty:
+        return df, {}
+    idx = _index(df, tax)
+    fixed, fixes, terms, needs = _query_terms(query, idx)
     q_whole = fold(query.strip()).lower()
 
     scores = []
@@ -349,6 +356,40 @@ def rank(df: pd.DataFrame, query: str, tax) -> tuple[pd.DataFrame, dict[str, str
         return df.iloc[0:0], fixes
     keep = s[s >= top * _KEEP].sort_values(ascending=False, kind="stable")
     return df.loc[keep.index], fixes
+
+
+def matched_services(df: pd.DataFrame, query: str, tax) -> dict[str, tuple[str, str]]:
+    """{org name: (category, specific service)}: the service each org matched
+    the search on, for the label on its card. In a "shelter" search Lazarus
+    House is there for its Emergency Shelter, not its food pantry, the kind
+    of help it offers most.
+
+    A need the search names wins ("can't pay my rent" -> Rent Help & Tenant
+    Counseling), its most direct service first, as rank() scores it; then the
+    org's specific service sharing the most words with the search. Orgs with
+    neither (found by name or description) are left out, and keep their usual
+    label.
+    """
+    if not query.strip() or df.empty:
+        return {}
+    idx = _index(df, tax)
+    _fixed, _fixes, terms, needs = _query_terms(query, idx)
+    out: dict[str, tuple[str, str]] = {}
+    for _i, r in df.iterrows():
+        pairs = sorted(r["Specifics"] or [])
+        by_name = {}
+        for c, s in pairs:
+            by_name.setdefault(s, (c, s))
+        hit = next((by_name[svc] for services in needs for svc in services if svc in by_name), None)
+        if hit is None:
+            best = 0
+            for c, s in pairs:
+                n = len(terms & _toks(s + " " + tax.specific_es.get((c, s), s)))
+                if n > best:
+                    best, hit = n, (c, s)
+        if hit:
+            out[str(r["Name"])] = hit
+    return out
 
 
 def spelling_fixes(df: pd.DataFrame, query: str, tax) -> dict[str, str]:
