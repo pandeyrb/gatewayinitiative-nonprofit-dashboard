@@ -659,6 +659,8 @@ T = {
         "loc_admin_note": "The pin above is this organization's office. Services are provided at the locations listed here.",
         "loc_admin_note_map": "This pin is the organization's office. Services are at the numbered locations.",
         "loc_directions": "Directions",
+        "loc_programs": "{n} programs here",
+        "loc_more": "and {n} more",
         "loc_call": "Call",
         "loc_no_address": "By phone only. No public address listed",
         "quick_heading": "What do you need help with?",
@@ -844,6 +846,8 @@ T = {
         "loc_admin_note": "El marcador de arriba es la oficina de esta organización. Los servicios se ofrecen en las ubicaciones que aparecen aquí.",
         "loc_admin_note_map": "Este marcador es la oficina de la organización. Los servicios se ofrecen en las ubicaciones numeradas.",
         "loc_directions": "Cómo llegar",
+        "loc_programs": "{n} programas aquí",
+        "loc_more": "y {n} más",
         "loc_call": "Llamar",
         "loc_no_address": "Solo por teléfono. Sin dirección pública",
         "quick_heading": "¿Con qué necesita ayuda?",
@@ -1583,6 +1587,30 @@ def _site_coords(loc: dict) -> tuple[float, float] | None:
         return (float(loc.get("Latitude", "")), float(loc.get("Longitude", "")))
     except (TypeError, ValueError):
         return None
+
+
+def _site_places(name: str) -> tuple[list[dict], list[dict]]:
+    """An org's public sites as the places a person would go to.
+
+    Sites at the same point on the map are one place: 12 of GLCAC's 19 sites
+    are programs at 305 Essex Street, and one numbered pin each stacked 12
+    pins on one spot. Returns (places, unmapped). Places come in the order
+    their first site is listed, each {"lat", "lon", "sites"}; the map pins,
+    the place card's list and the pin's count badge all number them the same
+    way. Unmapped sites have no coordinates (a phone line) and get no pin.
+    """
+    places: dict[tuple[float, float], dict] = {}
+    unmapped: list[dict] = []
+    for loc in _org_locations(name):
+        if loc.get("Kind") == "admin":
+            continue
+        pt = _site_coords(loc)
+        if pt is None:
+            unmapped.append(loc)
+            continue
+        key = (round(pt[0], 5), round(pt[1], 5))  # about a metre
+        places.setdefault(key, {"lat": pt[0], "lon": pt[1], "sites": []})["sites"].append(loc)
+    return list(places.values()), unmapped
 
 
 def _addr_line(loc: dict) -> str:
@@ -3357,19 +3385,36 @@ def _place_card_html(row) -> str:
         out.append(f'<section class="gwi-place-sec"><h3>{_("sec_services")}</h3><div class="gwi-tags">'
                    + "".join(f"<span>{esc(s)}</span>" for s in row["SvcTagList"]) + "</div></section>")
 
-    locs = [l for l in _org_locations(name) if l.get("Kind") != "admin"]
-    if len(locs) > 1:
+    places, unmapped = _site_places(name)
+    if sum(len(p["sites"]) for p in places) + len(unmapped) > 1:
+        # One numbered entry per place, numbered like its pin on the map; the
+        # programs at a shared address are listed inside it. Sites with no
+        # coordinates come last, unnumbered, since they have no pin.
         items = []
-        for n, loc in enumerate(locs, 1):
-            addr = ", ".join(p for p in (loc.get(k, "").strip() for k in ("Address", "City")) if p)
-            title = loc.get("LocationName", "").strip() or addr
+        for n, sites in [(i, p["sites"]) for i, p in enumerate(places, 1)] + [(None, [u]) for u in unmapped]:
+            head = sites[0]
+            # A shared building is one address; its floors go with the programs.
+            street = _street_of(head.get("Address", "")) if len(sites) > 1 else head.get("Address", "").strip()
+            addr = ", ".join(p for p in (street, head.get("City", "").strip()) if p)
+            mark = (f'<span class="gwi-loc-n">{n}</span>' if n is not None
+                    else '<span class="gwi-loc-n gwi-loc-n--none" aria-hidden="true"></span>')
+            if len(sites) > 1:
+                title = _group_title(sites)
+                body = (f'<span>{esc(_("loc_programs").format(n=len(sites)))}</span>'
+                        '<ul class="gwi-loc-progs">'
+                        + "".join(f'<li>{esc(s.get("LocationName", "").strip() or s.get("ServicesHere", "").strip())}</li>'
+                                  for s in sites)
+                        + "</ul>")
+            else:
+                title = head.get("LocationName", "").strip() or addr
+                body = (f'<span>{esc(head["ServicesHere"].strip())}</span>'
+                        if head.get("ServicesHere", "").strip() else "")
             items.append(
-                f'<li><span class="gwi-loc-n">{n}</span><div><b>{esc(title)}</b>'
-                + (f'<span>{esc(loc["ServicesHere"].strip())}</span>' if loc.get("ServicesHere", "").strip() else "")
-                + (f'<span>{esc(addr)} · <a href="{_directions_url_address(loc)}" target="_blank" '
+                f'<li>{mark}<div><b>{esc(title)}</b>{body}'
+                + (f'<span>{esc(addr)} · <a href="{_directions_url_address(head)}" target="_blank" '
                    f'rel="noopener noreferrer">{_("loc_directions")}</a></span>' if addr else "")
                 + "</div></li>")
-        out.append(f'<section class="gwi-place-sec"><h3>{_("sec_locations")} ({len(locs)})</h3>'
+        out.append(f'<section class="gwi-place-sec"><h3>{_("sec_locations")} ({len(items)})</h3>'
                    f'<ul class="gwi-locs">{"".join(items)}</ul></section>')
 
     reports = []
@@ -3421,6 +3466,10 @@ _MAP_CSS = """<style>
   transition:opacity .18s ease,transform .22s cubic-bezier(.34,1.56,.64,1)}
 .gwi-callout::after{content:"";position:absolute;left:50%;bottom:-5px;width:10px;height:10px;background:#ffffff;
   transform:translateX(-50%) rotate(45deg);border-radius:2px}
+.gwi-callout--list{white-space:normal;width:280px;max-width:none;text-align:left;font-weight:500;font-size:12px}
+.gwi-callout--list b{display:block;font-weight:650;font-size:13px;margin-bottom:3px}
+.gwi-callout--list span{display:block;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gwi-callout--list .gwi-callout-more{font-style:italic;opacity:.8}
 .leaflet-marker-icon:hover,.leaflet-marker-icon.gwi-hot{z-index:100000!important}
 .leaflet-marker-icon:hover .gwi-pin,.gwi-hot .gwi-pin{transform:translateY(-3px) scale(1.28);
   filter:drop-shadow(0 6px 8px rgba(19,35,42,.35))}
@@ -3595,7 +3644,9 @@ def _explore_map(map_data: pd.DataFrame) -> folium.Map:
         for idx, dx in zip(ordered, _fan_offsets(len(ordered))):
             offset_of[idx] = dx
     for idx, row in map_data.iterrows():
-        n_sites = len([l for l in _org_locations(row["Name"]) if l.get("Kind") != "admin"])
+        # The badge counts places, so it matches the numbered pins shown when
+        # the org is opened (_selection_layer).
+        n_places = len(_site_places(row["Name"])[0])
         dx = offset_of.get(idx, 0)
         folium.Marker(
             location=[row["Latitude"], row["Longitude"]],
@@ -3603,7 +3654,7 @@ def _explore_map(map_data: pd.DataFrame) -> folium.Map:
             # st_folium reports it on a click, which is how a pin opens its card.
             tooltip=html.escape(str(row["Name"])),
             icon=folium.DivIcon(
-                html=(f'<div class="gwi-mk">{_pin_svg(BRAND_MED, count=n_sites if n_sites > 1 else 0)}'
+                html=(f'<div class="gwi-mk">{_pin_svg(BRAND_MED, count=n_places if n_places > 1 else 0)}'
                       f'<span class="gwi-callout">{html.escape(str(row["Name"]))}</span></div>'),
                 icon_size=(25, 41), icon_anchor=(12 - dx, 41), class_name=f"empty gwi-m-{_org_id(row['Name'])}"),
         ).add_to(m)
@@ -3611,23 +3662,66 @@ def _explore_map(map_data: pd.DataFrame) -> folium.Map:
     return m
 
 
+def _pin_point(place: dict, org_row) -> tuple[float, float]:
+    """Where a place's numbered pin goes. On the org's own pin when the place
+    is the same building: the two are geocoded separately (GLCAC's pin and its
+    305 Essex Street sites are 22 m apart), and the org's pin peeked out from
+    under the numbered one."""
+    pt = (place["lat"], place["lon"])
+    try:
+        own = (float(org_row["Latitude"]), float(org_row["Longitude"]))
+    except (TypeError, ValueError, KeyError):
+        return pt
+    site = place["sites"][0]
+    same_street = (_street_of(site.get("Address", "")).lower()
+                   == _street_of(str(org_row.get("Address", ""))).lower() != ""
+                   and site.get("City", "").strip().lower() == str(org_row.get("City", "")).strip().lower())
+    if same_street or _miles(own, pt) < 0.01:  # or within about 15 m
+        return own
+    return pt
+
+
+def _place_label(sites: list[dict]) -> str:
+    """A place's name for a pin's hover label: the site, or the building and
+    how many programs it holds."""
+    if len(sites) == 1:
+        return sites[0].get("LocationName", "").strip() or _addr_line(sites[0])
+    return f'{_group_title(sites)} · {_("loc_programs").format(n=len(sites))}'
+
+
 def _selection_layer(row) -> folium.FeatureGroup:
     """Drawn over the base map without redrawing it: a ring on the chosen
-    pin, and its other sites as numbered pins that match the card's list."""
+    pin, and its places as numbered pins that match the card's list. Sites
+    at the same point share one pin, with a count badge and, on hover, the
+    list of what is there."""
     fg = folium.FeatureGroup(name="selected")
     lat, lon = float(row["Latitude"]), float(row["Longitude"])
     folium.CircleMarker([lat, lon], radius=22, color=ACCENT, weight=3, fill=True,
                         fill_color=ACCENT, fill_opacity=0.12).add_to(fg)
-    locs = [l for l in _org_locations(row["Name"]) if l.get("Kind") != "admin"]
-    if len(locs) > 1:
-        for n, loc in enumerate(locs, 1):
-            try:
-                la, lo = float(loc["Latitude"]), float(loc["Longitude"])
-            except (TypeError, ValueError, KeyError):
-                continue
-            folium.Marker([la, lo], tooltip=html.escape(loc.get("LocationName") or "") or None,
-                          icon=folium.DivIcon(html=_pin_svg(ACCENT, number=str(n)), icon_size=(25, 41),
-                                              icon_anchor=(12, 41), class_name="empty")).add_to(fg)
+    places, unmapped = _site_places(row["Name"])
+    if sum(len(p["sites"]) for p in places) + len(unmapped) > 1:
+        esc = html.escape
+        # While its places are drawn, the org's own pin drops its count badge.
+        hide = f'<style>.gwi-m-{_org_id(row["Name"])} .gwi-pin-count{{display:none}}</style>'
+        for n, place in enumerate(places, 1):
+            sites = place["sites"]
+            if len(sites) > 1:
+                # A short list, so the label fits above the pin; the card lists all.
+                shown = sites[:5]
+                more = len(sites) - len(shown)
+                callout = (f'<span class="gwi-callout gwi-callout--list"><b>{esc(_place_label(sites))}</b>'
+                           + "".join(f'<span>{esc(s.get("LocationName", "").strip())}</span>' for s in shown)
+                           + (f'<span class="gwi-callout-more">{esc(_("loc_more").format(n=more))}</span>'
+                              if more else "") + "</span>")
+            else:
+                callout = f'<span class="gwi-callout">{esc(_place_label(sites))}</span>'
+            folium.Marker(
+                list(_pin_point(place, row)), tooltip=esc(_place_label(sites)),
+                icon=folium.DivIcon(
+                    html=(f'{hide if n == 1 else ""}<div class="gwi-mk">'
+                          f'{_pin_svg(ACCENT, number=str(n), count=len(sites))}{callout}</div>'),
+                    icon_size=(25, 41), icon_anchor=(12, 41), class_name="empty gwi-place-pin"),
+            ).add_to(fg)
     return fg
 
 
@@ -3802,6 +3896,9 @@ _EXPLORE_CSS = """
 .gwi-locs li span:not(.gwi-loc-n) { color:__MID__; font-size:13px; }
 .gwi-loc-n { flex:none; width:22px; height:22px; border-radius:50%; border:2px solid __ACCENT__; color:__ACCENT__;
   font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+.gwi-loc-n--none { border-style:dashed; border-color:__MUTED__; }
+.gwi-locs .gwi-loc-progs { list-style:disc; margin:2px 0 3px; padding-left:18px; display:grid; gap:1px; }
+.gwi-locs .gwi-loc-progs li { display:list-item; font-size:13px; color:__MID__; }
 .gwi-place-reports { font-size:13.5px !important; color:__MUTED__; }
 
 /* Under the map: what the pin colours mean, with today's counts. */
@@ -4223,15 +4320,10 @@ def _results(filtered: pd.DataFrame, search_reasons: dict, search: str, has_filt
             with d_side:
                 with st.container(key="gwi_detail_side", border=False):
                     if pd.notna(drow["Latitude"]) and pd.notna(drow["Longitude"]):
+                        places, unmapped = _site_places(drow["Name"])
                         sites = []
-                        locs = [l for l in _org_locations(drow["Name"]) if l.get("Kind") != "admin"]
-                        if len(locs) > 1:
-                            for loc in locs:
-                                try:
-                                    sites.append((float(loc["Latitude"]), float(loc["Longitude"]),
-                                                  loc.get("LocationName", "")))
-                                except (TypeError, ValueError, KeyError):
-                                    pass
+                        if sum(len(p["sites"]) for p in places) + len(unmapped) > 1:
+                            sites = [(*_pin_point(p, drow), _place_label(p["sites"])) for p in places]
                         st.iframe(
                             _mini_map_html(str(drow["Name"]), float(drow["Latitude"]), float(drow["Longitude"]),
                                            tuple(sites), BRAND_MED),
