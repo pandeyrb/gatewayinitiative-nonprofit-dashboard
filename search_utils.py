@@ -121,7 +121,7 @@ def expand_query(query: str) -> list[str]:
     return out
 
 
-def matches(query: str, haystack: str) -> bool:
+def matches(query: str, haystack: str, aliases: bool = True) -> bool:
     """
     True if `query` should match `haystack`.
 
@@ -132,18 +132,21 @@ def matches(query: str, haystack: str) -> bool:
       2. an alias of the query appears as a substring (same length floor)
       3. every stemmed query token appears in the stemmed haystack — this
          one has no length floor, since it only matches whole words
+
+    With aliases=False only the query as written counts, not its aliases.
     """
     if not query.strip():
         return True
 
     hay_low = str(haystack).lower()
+    variants = expand_query(query) if aliases else [query.strip().lower()]
 
-    for variant in expand_query(query):
+    for variant in variants:
         if len(variant) >= _MIN_SUBSTRING_LEN and variant in hay_low:
             return True
 
     hay_tokens = tokens(haystack)
-    for variant in expand_query(query):
+    for variant in variants:
         q_tokens = tokens(variant)
         if q_tokens and q_tokens <= hay_tokens:
             return True
