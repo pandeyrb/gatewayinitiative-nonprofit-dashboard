@@ -14,6 +14,7 @@ The CSV path stays only as a fallback during the switch-over; once Supabase is
 trusted, it can go.
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -61,6 +62,98 @@ def _zip(v) -> str:
 
 
 # ── CSV path (the old way) ────────────────────────────────────────────────────
+CSV_PATH = "data/GWIorgs_v6.csv"
+LOCATIONS_PATH = "data/org_locations.csv"
+
+
+def _pad_zip(col: pd.Series) -> pd.Series:
+    # Every MA zip starts with 0, which spreadsheet round-trips strip by
+    # reading the column as a number ("01840" -> 1840). Re-pad on load so a
+    # future re-export of the CSV can't silently reintroduce it.
+    return col.str.strip().apply(lambda z: z.zfill(5) if z.isdigit() and len(z) < 5 else z)
+
+
+@st.cache_data(ttl=3600)
+def load_orgs_csv(path: str = CSV_PATH) -> pd.DataFrame:
+    """The seed CSV as one row per organization, same columns as the Supabase
+    path. Phone numbers are left as written; app.py formats them for both."""
+    if not os.path.exists(path):
+        return pd.DataFrame()
+
+    df = pd.read_csv(path, dtype=str).fillna("")
+    df = df[df["Name"].str.strip() != ""].reset_index(drop=True)
+
+    df["Latitude"] = pd.to_numeric(df["Latitude"], errors="coerce")
+    df["Longitude"] = pd.to_numeric(df["Longitude"], errors="coerce")
+    df["Zip"] = _pad_zip(df["Zip"])
+
+    df["SvcList"] = df["ServiceArea"].apply(_smart_split)
+    if "Services" not in df.columns:
+        df["Services"] = ""
+    df["SvcTagList"] = df["Services"].apply(_smart_split)
+
+    # The raw tags stay on the row — the place card and the directory table
+    # keep showing an org's own wording. One org has an empty Services cell;
+    # fall back to its broader ServiceArea so a data gap doesn't make it
+    # unreachable from every service filter.
+    df["SvcCanonical"] = df.apply(
+        lambda r: taxo.canonical_tags(r["SvcTagList"] or r["SvcList"]), axis=1
+    )
+
+    # Categories and specific services both come from the categorization draft,
+    # via data/specific_services.csv, not from the canonical tags. The draft is
+    # the authority on which category a service belongs to, and it assigns
+    # several services to more than one.
+    df["Categories"] = df.apply(
+        lambda r: taxo.org_categories(r["SvcTagList"] or r["SvcList"]), axis=1
+    )
+    df["Specifics"] = df.apply(
+        lambda r: taxo.specifics_for(r["SvcTagList"] or r["SvcList"]), axis=1
+    )
+
+    df = df.rename(
+        columns={"Impact Report": "ImpactReport", "Strategic Plan": "StrategicPlan"}
+    )
+
+    for col in ("ImpactReport", "StrategicPlan", "Phone", "Hours"):
+        if col not in df.columns:
+            df[col] = ""
+
+    return df
+
+
+@st.cache_data(ttl=3600)
+def load_locations_csv(path: str = LOCATIONS_PATH) -> dict[str, list[dict]]:
+    """Extra sites for orgs that operate more than one.
+
+    Most orgs have a single address and are fully described by the Phone and
+    Hours columns on their own row. A handful run their services out of
+    several buildings — Lazarus House's soup kitchen, pantry and thrift store
+    are three different addresses, and Neighbors in Need distributes food at
+    six host churches while its own address is an office where no food is
+    handed out. For those, one pin plus one address is actively misleading.
+
+    Keyed by OrgName for an O(1) lookup inside the marker loop. A missing file
+    returns {} so the dashboard still runs without this data.
+    """
+    if not os.path.exists(path):
+        return {}
+
+    loc_df = pd.read_csv(path, dtype=str).fillna("")
+    loc_df["Zip"] = _pad_zip(loc_df["Zip"])
+
+    out: dict[str, list[dict]] = {}
+    for _i, r in loc_df.iterrows():
+        out.setdefault(r["OrgName"].strip(), []).append(r.to_dict())
+    return out
+
+
+def load_from_csv() -> tuple[pd.DataFrame, dict[str, list[dict]], Taxonomy]:
+    """The seed CSVs, shaped like load_from_supabase(). Out of date: orgs,
+    summaries and hours added in Supabase since are not in them."""
+    return load_orgs_csv(), load_locations_csv(), taxonomy_from_code()
+
+
 def taxonomy_from_code() -> Taxonomy:
     return Taxonomy(
         category_order=list(taxo.CATEGORY_ORDER),

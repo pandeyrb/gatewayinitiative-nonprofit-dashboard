@@ -31,13 +31,8 @@ from hours import (
     weekly_grid,
 )
 import search_utils
-from data_source import load_from_supabase, taxonomy_from_code
+from data_source import CSV_PATH, load_from_csv, load_from_supabase
 from search_engine import GeminiMatcher, smart_search, spelling_fixes
-from service_taxonomy import (
-    canonical_tags,
-    org_categories,
-    specifics_for,
-)
 
 # CartoDB's free basemap tiles (Positron, Voyager, etc.) now require an API
 # key, and folium's "CartoDB positron" alias points at that gated endpoint.
@@ -1359,107 +1354,11 @@ def load_lawrence_boundary(path: str) -> dict | None:
     return _fetch_boundary_from_nominatim()
 
 
-# ── load & prep data ──────────────────────────────────────────────────────────
-CSV_PATH = "data/GWIorgs_v6.csv"
-
-
-@st.cache_data(ttl=3600)
-def load_data(path: str) -> pd.DataFrame:
-    if not os.path.exists(path):
-        return pd.DataFrame()
-
-    df = pd.read_csv(path, dtype=str).fillna("")
-    df = df[df["Name"].str.strip() != ""].reset_index(drop=True)
-
-    df["Latitude"] = pd.to_numeric(df["Latitude"], errors="coerce")
-    df["Longitude"] = pd.to_numeric(df["Longitude"], errors="coerce")
-
-    # Every MA zip starts with 0, which spreadsheet round-trips strip by
-    # reading the column as a number ("01840" -> 1840). Re-pad on load so a
-    # future re-export of the CSV can't silently reintroduce it.
-    df["Zip"] = df["Zip"].str.strip().apply(
-        lambda z: z.zfill(5) if z.isdigit() and len(z) < 5 else z
-    )
-
-    # Phone numbers are hand-entered, so they arrive in whatever style the
-    # source site used — "(978) 555-1234", "978-555-1234", "978.555.1234" and
-    # bare "9785551234" are all present. Normalise the display so a column of
-    # them scans as one list; anything that is not a 10-digit US number (one
-    # cell reads "multiple locations") is left exactly as written.
-    df["Phone"] = df["Phone"].apply(_format_phone)
-
-    df["SvcList"] = df["ServiceArea"].apply(_smart_split)
-    if "Services" not in df.columns:
-        df["Services"] = ""
-    df["SvcTagList"] = df["Services"].apply(_smart_split)
-
-    # The raw tags stay on the row — popups, the directory table and the detail
-    # panel all keep showing an org's own wording. Only the sidebar filter uses
-    # the canonical set, because 485 one-off raw tags is not a usable dropdown.
-    #
-    # One org has an empty Services cell; fall back to its broader ServiceArea
-    # so a data gap doesn't make it unreachable from every service filter.
-    df["SvcCanonical"] = df.apply(
-        lambda r: canonical_tags(r["SvcTagList"] or r["SvcList"]), axis=1
-    )
-
-    # Categories and specific services both come from the categorization draft,
-    # via data/specific_services.csv, not from the canonical tags. The draft is
-    # the authority on which category a service belongs to, and it assigns
-    # several services to more than one.
-    df["Categories"] = df.apply(
-        lambda r: org_categories(r["SvcTagList"] or r["SvcList"]), axis=1
-    )
-    df["Specifics"] = df.apply(
-        lambda r: specifics_for(r["SvcTagList"] or r["SvcList"]), axis=1
-    )
-
-    df = df.rename(
-        columns={"Impact Report": "ImpactReport", "Strategic Plan": "StrategicPlan"}
-    )
-
-    for col in ("ImpactReport", "StrategicPlan", "Phone", "Hours"):
-        if col not in df.columns:
-            df[col] = ""
-
-    return df
-
-
-LOCATIONS_PATH = "data/org_locations.csv"
-
-
-@st.cache_data(ttl=3600)
-def load_locations(path: str) -> dict[str, list[dict]]:
-    """Extra sites for orgs that operate more than one.
-
-    Most orgs have a single address and are fully described by the Phone and
-    Hours columns on their own row. A handful run their services out of
-    several buildings — Lazarus House's soup kitchen, pantry and thrift store
-    are three different addresses, and Neighbors in Need distributes food at
-    six host churches while its own address is an office where no food is
-    handed out. For those, one pin plus one address is actively misleading.
-
-    Keyed by OrgName for an O(1) lookup inside the marker loop. A missing file
-    returns {} so the dashboard still runs without this data.
-    """
-    if not os.path.exists(path):
-        return {}
-
-    loc_df = pd.read_csv(path, dtype=str).fillna("")
-    loc_df["Zip"] = loc_df["Zip"].str.strip().apply(
-        lambda z: z.zfill(5) if z.isdigit() and len(z) < 5 else z
-    )
-
-    out: dict[str, list[dict]] = {}
-    for _i, r in loc_df.iterrows():
-        out.setdefault(r["OrgName"].strip(), []).append(r.to_dict())
-    return out
-
-
 # ── data source ───────────────────────────────────────────────────────────────
 # DATA_SOURCE in .streamlit/secrets.toml picks where the data comes from:
 # "supabase" (the database) or "csv" (the files in data/, the old way).
-# With no secrets file at all, the CSVs are used.
+# With no secrets file at all, the CSVs are used. Both loaders live in
+# data_source.py, so scripts/score_search.py scores the same data.
 try:
     DATA_SOURCE = str(st.secrets.get("DATA_SOURCE", "csv")).lower()
 except Exception:
@@ -1478,14 +1377,17 @@ if DATA_SOURCE == "supabase":
     df = df.copy()  # the cached frame is shared between reruns; don't edit it in place
     df["Phone"] = df["Phone"].apply(_format_phone)
 else:
-    df = load_data(CSV_PATH)
-    locations = load_locations(LOCATIONS_PATH)
-    tax = taxonomy_from_code()
+    df, locations, tax = load_from_csv()
     if df.empty:
         st.error(
             f"**Data file not found:** `{CSV_PATH}`\n\nMake sure `{CSV_PATH}` is next to `app.py`."
         )
         st.stop()
+    df = df.copy()
+    # Phone numbers are hand-entered, so they arrive in whatever style the
+    # source site used. Normalise the display so a column of them scans as
+    # one list; anything that is not a 10-digit US number is left as written.
+    df["Phone"] = df["Phone"].apply(_format_phone)
 
 # The rest of the app uses these names; they now come from whichever source ran.
 CATEGORY_ORDER = tax.category_order
