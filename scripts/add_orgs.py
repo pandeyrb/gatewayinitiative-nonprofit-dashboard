@@ -44,7 +44,9 @@ DUP_NOTE = "POSSIBLE DUPLICATE"
 # existing org(s) it is). Matched against the folded, lowercased name.
 KNOWN_RENAMES = [
     (r"northeast legal aid", "Northeast Justice Center"),
-    (r"bread (and|&) roses", "Bread and Roses Kitchen / Bread and Roses Housing"),
+    (r"bread (and|&) roses", "Bread and Roses Kitchen / Centro de Apoyo Familiar (CAF)"),
+    # Bread and Roses Housing merged into CAF (2024); the directory lists CAF.
+    (r"centro de apoyo familiar", "Centro de Apoyo Familiar (CAF)"),
     (r"family services of (the )?merrimack valley|\bfsmv\b", "Family Services of Merrimack Valley/LMCC"),
     (r"lawrence family development", "Lawrence Prospera"),
     # Lawrence General Hospital's parent took this name; whole name only, so a
