@@ -3675,6 +3675,35 @@ _HOVER_BRIDGE = """<script>
       box.scrollIntoView({ block: "center", behavior: "smooth" });
       setTimeout(function () { box.focus({ preventScroll: true }); }, 450);
     });
+    function visible(sel) {
+      var el = document.querySelector(sel);
+      return !!el && el.getClientRects().length > 0;
+    }
+    // Desktop: is there page text where the pill sits (top 14px, 44px tall)?
+    // Samples points across it; the map is an iframe, so its labels don't count.
+    function textUnder() {
+      var r = jump.getBoundingClientRect(), top = 14, h = r.height || 44;
+      for (var i = 0; i <= 4; i++) {
+        for (var k = 0; k < 2; k++) {
+          var x = r.left + 4 + (r.width - 8) * i / 4, y = top + h * (k ? 0.7 : 0.3);
+          var els = document.elementsFromPoint(x, y);
+          for (var e = 0; e < els.length; e++) {
+            if (els[e] === jump || jump.contains(els[e])) continue;
+            var kids = els[e].childNodes;
+            for (var c = 0; c < kids.length; c++) {
+              if (kids[c].nodeType !== 3 || !kids[c].textContent.trim()) continue;
+              var rg = document.createRange(); rg.selectNodeContents(kids[c]);
+              var bs = rg.getClientRects();
+              for (var b = 0; b < bs.length; b++) {
+                if (x >= bs[b].left && x <= bs[b].right && y >= bs[b].top && y <= bs[b].bottom) return true;
+              }
+            }
+            break;  // only the element on top at this point
+          }
+        }
+      }
+      return false;
+    }
     var queued = false;
     function checkJump() {
       queued = false;
@@ -3685,6 +3714,11 @@ _HOVER_BRIDGE = """<script>
         var label = q ? sw.getAttribute("data-jump-q").replace("{q}", q) : sw.getAttribute("data-jump");
         if (jump.textContent !== label) jump.textContent = label;
       }
+      // On desktop the pill sits at the top of the page, so it stays away
+      // while the Organization details tab is open (its name and card run
+      // under it) and wherever else it would cover text. Phones keep theirs
+      // at the bottom (see the CSS).
+      if (show && !phone.matches) show = !visible(".st-key-gwi_detail_card") && !textUnder();
       jump.classList.toggle("is-on", show && !!sw);
       // Hidden tabs stay in the page, so "a card is open" means a visible one.
       var open = Array.prototype.some.call(document.querySelectorAll(".gwi-dock"),
