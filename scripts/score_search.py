@@ -7,7 +7,11 @@ Run from the repo root:
     python scripts/score_search.py --ai --compare   # both, side by side
     python scripts/score_search.py --ai --show "I can't pay my rent"   # one query, with reasons
 Add --all to list every query instead of only misses, --save to log the score
-to tests/search_history.csv.
+to tests/search_history.csv, --out FILE to write every query's result to a CSV
+(to compare two runs query by query).
+
+Data: Supabase when .streamlit/secrets.toml has its keys, otherwise the seed
+CSVs in data/ (out of date), as the app does. The first line says which.
 
 AI answers are cached in tests/.ai_cache.json, so rerunning costs nothing unless
 the data, prompt, model or query changed. Keep that file out of git.
@@ -30,7 +34,7 @@ sys.path.insert(0, ROOT)
 os.chdir(ROOT)  # st.secrets looks for .streamlit/ in the working directory
 
 import search_utils  # noqa: E402
-from data_source import load_from_supabase  # noqa: E402
+from data_source import load_from_csv, load_from_supabase  # noqa: E402
 from search_engine import GeminiMatcher, smart_search  # noqa: E402
 
 QUERIES = os.path.join(ROOT, "tests", "search_queries.csv")
@@ -46,6 +50,7 @@ def score(df, tax, tests, matcher):
         names = res["Name"].tolist()
         rows.append({
             "t": t,
+            "names": names,
             "hit5": bool(expected & set(names[:5])),
             "found": len(expected & set(names)) / len(expected) if expected else 0.0,
             "extra": len(set(names) - expected),
@@ -87,12 +92,21 @@ def main():
                     help="with --show: skip the cache, to time a real Gemini call")
     ap.add_argument("--all", action="store_true", help="list every query, not just misses")
     ap.add_argument("--save", action="store_true", help="append the summary to search_history.csv")
+    ap.add_argument("--out", metavar="CSV", help="write every query's result to this CSV")
     ap.add_argument("--queries", default=QUERIES, metavar="CSV",
                     help="test set to score (default tests/search_queries.csv; "
                          "tests/search_queries_holdout.csv is the held-out set)")
     args = ap.parse_args()
 
-    df, _locs, tax = load_from_supabase()
+    try:
+        df, _locs, tax = load_from_supabase()
+        source = "supabase"
+    except Exception as exc:  # no secrets file, or the database is unreachable
+        df, _locs, tax = load_from_csv()
+        source = "seed CSVs"
+        print(f"Data: seed CSVs in data/ (Supabase not loaded: {type(exc).__name__})")
+    else:
+        print("Data: Supabase")
     search_utils.ALIAS_GROUPS = tax.alias_groups  # as app.py does
     matcher = GeminiMatcher(cache_path=AI_CACHE) if args.ai else None
 
@@ -128,6 +142,15 @@ def main():
             print(f"{mark:2}{r['t']['query'][:44]:45} {r['t']['type']:8} "
                   f"{r['found']:6.0%} {r['extra']:6} {r['n']:8}  {r['mode']}")
 
+    if args.out:
+        with open(args.out, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["query", "type", "hit_at_5", "found", "extra", "results", "mode", "top_5"])
+            for r in rows:
+                w.writerow([r["t"]["query"], r["t"]["type"], int(r["hit5"]), f"{r['found']:.2f}",
+                            r["extra"], r["n"], r["mode"], "; ".join(r["names"][:5])])
+        print(f"Wrote {args.out}")
+
     if args.save:
         new = not os.path.exists(HISTORY)
         with open(HISTORY, "a", newline="", encoding="utf-8") as fh:
@@ -135,6 +158,8 @@ def main():
             if new:
                 w.writerow(["date", "mode", "queries", "hit_at_5", "avg_found", "zero_results", "note"])
             note = input("One-line note for this run (what changed?): ").strip()
+            if source != "supabase":
+                note = f"[{source}] {note}"
             w.writerow([date.today().isoformat(), "ai" if args.ai else "keyword",
                         s["n"], s["hits"], f"{s['found']:.2f}", s["zero"], note])
         print(f"Saved to {os.path.relpath(HISTORY, ROOT)}")

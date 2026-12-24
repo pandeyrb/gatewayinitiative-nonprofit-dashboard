@@ -7,3 +7,4 @@ supabase
 google-genai
 python-dotenv
 beautifulsoup4
+wordfreq

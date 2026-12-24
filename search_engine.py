@@ -12,8 +12,10 @@ call into this file, so the score always measures what the site runs.
 """
 
 import difflib
+import functools
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -89,8 +91,11 @@ NEEDS = [
      ["Rent Help & Tenant Counseling", "Rent Help to Prevent Eviction", "Tenant Rights"]),
     ({"apartment", "apartments", "housing", "vivienda", "apartamento", "casa"},
      ["Affordable Housing", "Rent Help & Tenant Counseling", "Transitional Housing"]),
-    ({"homeless", "homelessness", "shelter", "sleep", "street", "streets",
-      "desamparado", "refugio", "calle", "dormir", "albergue"},
+    # A bed for the night, apart from homelessness in general: "shelter"
+    # brought up showers and laundry.
+    ({"shelter", "sleep", "refugio", "dormir", "albergue"},
+     ["Emergency Shelter", "Transitional Housing"]),
+    ({"homeless", "homelessness", "street", "streets", "desamparado", "calle"},
      ["Emergency Shelter", "Transitional Housing", "Outreach, Showers & Laundry"]),
     ({"shower", "showers", "laundry", "wash", "bano", "ducha", "lavanderia"},
      ["Showers & Laundry", "Outreach, Showers & Laundry"]),
@@ -98,13 +103,17 @@ NEEDS = [
      ["First-Time Homebuyer Help", "Foreclosure Prevention"]),
     ({"job", "jobs", "work", "unemployed", "unemployment", "fired", "laid",
       "hiring", "career", "resume", "trabajo", "empleo", "desempleado", "chamba"},
-     ["Job Search Help", "Job Training & Certificates", "Trades & Apprenticeships",
-      "Youth Jobs & Job Training"]),
+     ["Job Search Help", "Job Training & Certificates", "Trades & Apprenticeships"]),
+    # "Job training" is training first; youth job programs are under "teen".
+    ({"training", "certificate", "certificates", "certification", "apprenticeship",
+      "apprentice", "capacitacion", "entrenamiento", "certificado", "curso", "cursos"},
+     ["Job Training & Certificates", "Trades & Apprenticeships", "Health & Care Careers"]),
     ({"homework", "tutor", "tutoring", "math", "reading", "grades", "struggling",
       "tarea", "tutoria", "matematicas", "escuela"},
      ["Tutoring & Homework Help", "After-School Programs"]),
     ({"afterschool", "after-school", "teen", "teens", "despues"},
-     ["After-School Programs", "After-School & Teen Programs"]),
+     ["After-School Programs", "After-School & Teen Programs", "Youth Jobs & Training",
+      "Youth Jobs & Job Training"]),
     ({"pregnant", "pregnancy", "prenatal", "expecting", "embarazada", "embarazo"},
      ["Women's Health & Pregnancy", "Parent & Baby Programs"]),
     ({"baby", "babies", "infant", "newborn", "diaper", "diapers", "formula",
@@ -164,9 +173,12 @@ NEEDS = [
     ({"clothes", "clothing", "coat", "coats", "shoes", "jacket", "ropa", "abrigo",
       "zapatos"},
      ["Free Clothing", "Thrift & Resale Stores", "Interview Clothing & Confidence"]),
+    # Heat and power apart from bills in general, so "heating bill" doesn't
+    # bring up a hospital's fee discounts.
     ({"heat", "heating", "electric", "electricity", "utility", "utilities", "gas",
-      "bill", "bills", "shutoff", "calefaccion", "luz", "electricidad", "factura",
-      "cuentas"},
+      "shutoff", "calefaccion", "luz", "electricidad"},
+     ["Heating & Utility Bill Help"]),
+    ({"bill", "bills", "factura", "cuentas"},
      ["Heating & Utility Bill Help", "Financial Assistance & Fee Discounts"]),
     ({"addiction", "addicted", "drug", "drugs", "alcohol", "alcoholic", "drinking",
       "opioid", "opioids", "sober", "sobriety", "detox", "rehab", "adiccion",
@@ -193,13 +205,22 @@ NEEDS = [
      ["Public Benefits Help"]),
 ]
 
-# Where a word appears in an org's listing, and how much that counts.
+# Where a word appears in an org's listing, and how much that counts. An org's
+# own service tags (its specific services) count three times its raw service
+# text or a category name: "Homelessness & Emergency Shelter" holds ACT
+# Lawrence for eviction prevention, and "Meal Packaging for Food Pantries
+# and Shelters" is not a shelter.
 _W_NAME, _W_SERVICE, _W_TEXT = 3.0, 1.5, 0.5
+_W_CATEGORY = _W_TEXT
 _IDF_CAP = 3.0      # so one rare word can't outweigh a matched need
 _W_NEED = 8.0       # an org offering the need's main service; later ones count half
-_W_PHRASE = 6.0     # the whole search appears as written (search_utils.matches)
+_W_PHRASE = 6.0     # the whole search, as written, is in the org's name or service tags
+_W_LOOSE = 3.0      # ... only through a synonym, a category, raw service text or the summary
 _W_IN_NAME = 12.0   # the whole query is in the org's name ("ymca")
 _KEEP = 0.34        # drop results scoring below this share of the best one
+# ... and when the search names a need the best result meets, results meeting
+# none of its needs (matching words only) must reach this share instead.
+_KEEP_NO_NEED = 0.5
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -242,21 +263,24 @@ class _Index:
                 + [tax.specific_es.get((c, s), s) for c, s in r["Specifics"]]
                 + list(r["SvcCanonical"])
                 + [TAGS[t][1] for t in r["SvcCanonical"] if t in TAGS]
-                + list(r["Categories"])
-                + [tax.category_es.get(c, c) for c in r["Categories"]]
+            )
+            category_text = " ".join(
+                list(r["Categories"]) + [tax.category_es.get(c, c) for c in r["Categories"]]
             )
             other = " ".join(str(r.get(c, "")) for c in
                             ("ServiceArea", "Services", "Description", "DescriptionEs"))
             row = {
                 "name": _toks(r["Name"]),
                 "service": _toks(service_text),
+                "category": _toks(category_text),
                 "text": _toks(other),
                 "specifics": set(specifics),
                 "folded_name": fold(str(r["Name"])).lower(),
+                "tags": fold(str(r["Name"]) + " " + service_text),
                 "all": fold(_search_text(r, tax)),
             }
             self.rows.append(row)
-            vocab.update(_words(r["Name"] + " " + service_text + " " + other))
+            vocab.update(_words(r["Name"] + " " + service_text + " " + category_text + " " + other))
         for words, _s in NEEDS:
             vocab.update(fold(w) for w in words)
         self.vocab = sorted(w for w in vocab if len(w) >= 3 and not w.isdigit())
@@ -266,7 +290,7 @@ class _Index:
         n = max(len(self.rows), 1)
         self.idf: dict[str, float] = {}
         for row in self.rows:
-            for t in row["name"] | row["service"] | row["text"]:
+            for t in row["name"] | row["service"] | row["category"] | row["text"]:
                 self.idf[t] = self.idf.get(t, 0) + 1
         self.idf = {t: 1.0 + math.log(n / c) for t, c in self.idf.items()}
 
@@ -289,14 +313,57 @@ def _index(df: pd.DataFrame, tax) -> _Index:
     return _INDEX_CACHE[key]
 
 
+log = logging.getLogger("gwi.search")
+
+# A real English or Spanish word is never "corrected" just because the
+# directory doesn't use it: "no puedo pagar la renta" became "no puede pagar
+# la renta" and found the basketball program "Si se puede!". Real means at
+# least once per million words (Zipf 3) in wordfreq's English or Spanish
+# list; the typos in tests/search_queries.csv all score 0 to 1.3. The small
+# lists (29,000 English and 35,000 Spanish words) cost about 8 MB of memory.
+REAL_WORD_ZIPF = 3.0
+try:
+    from wordfreq import zipf_frequency as _zipf
+except ImportError:  # search still works, correcting as it did before
+    _zipf = None
+    log.warning("wordfreq is not installed: real words may be spell-corrected")
+
+
+_SECRETISH = re.compile(
+    r"-----BEGIN[^-]*-----.*?-----END[^-]*-----|AIza[\w-]{20,}|ya29\.[\w.-]+|[A-Za-z0-9_\-]{40,}", re.S)
+
+
+def describe_error(exc: BaseException, limit: int = 300) -> str:
+    """An exception as one log-safe line: its class and the start of its
+    message, with anything shaped like a key or token blanked out."""
+    msg = _SECRETISH.sub("[redacted]", " ".join(str(exc).split()))
+    return f"{type(exc).__name__}: {msg[:limit]}"
+
+
+@functools.lru_cache(maxsize=4096)
+def is_real_word(word: str) -> bool:
+    """True if `word` is a common English or Spanish word (accents optional)."""
+    if _zipf is None or not word:
+        return False
+    return max(_zipf(word, "en", wordlist="small"), _zipf(word, "es", wordlist="small")) >= REAL_WORD_ZIPF
+
+
+_LETTERS = re.compile(r"[^\W\d_]+")
+
+
 def correct_query(query: str, idx: "_Index") -> tuple[str, dict[str, str]]:
-    """Fix words that aren't in the directory: 'imigration' -> 'immigration'.
-    Returns the corrected query and {typed: corrected}."""
+    """Fix words that aren't in the directory and aren't real words either:
+    'imigration' -> 'immigration'. Returns the corrected query and
+    {typed: corrected}."""
+    # The words as typed, accents and all, to look up alongside the folded form.
+    typed = {fold(w): w for w in _LETTERS.findall(str(query).lower())}
     fixes: dict[str, str] = {}
     out = []
     for w in _words(query):
         known = w in idx.vocab_set or stem(w) in idx.vocab_stems
-        if len(w) >= 4 and w not in STOPWORDS and not known:
+        if len(w) >= 4 and w not in STOPWORDS and not known and not (
+            is_real_word(w) or is_real_word(typed.get(w, w))
+        ):
             # 0.85 keeps "scared" from becoming "care" while still fixing
             # "tutering", "shleter", "imigration"; five-letter swaps ("chlid") need 0.8.
             cutoff = 0.85 if len(w) >= 6 else 0.8 if len(w) == 5 else 0.85
@@ -309,46 +376,116 @@ def correct_query(query: str, idx: "_Index") -> tuple[str, dict[str, str]]:
     return " ".join(out), fixes
 
 
-def rank(df: pd.DataFrame, query: str, tax) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Orgs matching the search, best first, plus any spelling corrections."""
-    if not query.strip() or df.empty:
-        return df, {}
-    idx = _index(df, tax)
+def _query_terms(query: str, idx: "_Index") -> tuple[str, dict[str, str], set[str], list[list[str]]]:
+    """(corrected query, {typed: corrected}, stemmed search terms, the service
+    lists of every need the search names)."""
     fixed, fixes = correct_query(query, idx)
     words = [w for w in _words(fixed) if w not in STOPWORDS]
     terms = {stem(w) for w in words}
     if not terms:  # only filler words: fall back to the whole query
         terms = _toks(fixed)
     needs = [services for stems, services in _NEED_STEMS if stems & terms]
+    return fixed, fixes, terms, needs
+
+
+def _score_parts(row: dict, idx: "_Index", terms: set[str], needs: list[list[str]],
+                 q_whole: str, fixed: str) -> dict[str, float]:
+    """One org's score for a search, by where it matched (summed by rank())."""
+    parts = {"name": 0.0, "service": 0.0, "category": 0.0, "text": 0.0, "need": 0.0,
+             "in_name": 0.0, "phrase": 0.0}
+    for t in terms:
+        w = min(idx.idf.get(t, 0.0), _IDF_CAP)
+        if t in row["name"]:
+            parts["name"] += _W_NAME * w
+        elif t in row["service"]:
+            parts["service"] += _W_SERVICE * w
+        elif t in row["category"]:
+            parts["category"] += _W_CATEGORY * w
+        elif t in row["text"]:
+            parts["text"] += _W_TEXT * w
+    for services in needs:
+        hits = [i for i, svc in enumerate(services) if svc in row["specifics"]]
+        if hits:
+            parts["need"] += _W_NEED * (1.0 if hits[0] == 0 else 0.5) + 0.5 * (len(hits) - 1)
+    if len(q_whole) >= 3 and q_whole in row["folded_name"]:
+        parts["in_name"] += _W_IN_NAME
+    if matches(fold(fixed), row["tags"], aliases=False):
+        parts["phrase"] += _W_PHRASE
+    elif matches(fold(fixed), row["all"]):
+        parts["phrase"] += _W_LOOSE
+    return parts
+
+
+def explain(df: pd.DataFrame, query: str, tax) -> pd.DataFrame:
+    """Every org's score for a search, split by where it matched, best first:
+    for tuning the weights above."""
+    idx = _index(df, tax)
+    fixed, _fixes, terms, needs = _query_terms(query, idx)
+    q_whole = fold(query.strip()).lower()
+    rows = [{"Name": n, **_score_parts(r, idx, terms, needs, q_whole, fixed)}
+            for n, r in zip(df["Name"], idx.rows)]
+    out = pd.DataFrame(rows)
+    out["total"] = out.drop(columns="Name").sum(axis=1)
+    top = out["total"].max()
+    strict = top > 0 and bool((out.loc[out["total"] == top, "need"] > 0).any())
+    floor = [top * (_KEEP_NO_NEED if strict and n == 0 else _KEEP) for n in out["need"]]
+    out["kept"] = (out["total"] >= floor) & (out["total"] > 0)
+    return out[out["total"] > 0].sort_values("total", ascending=False)
+
+
+def rank(df: pd.DataFrame, query: str, tax) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Orgs matching the search, best first, plus any spelling corrections."""
+    if not query.strip() or df.empty:
+        return df, {}
+    idx = _index(df, tax)
+    fixed, fixes, terms, needs = _query_terms(query, idx)
     q_whole = fold(query.strip()).lower()
 
-    scores = []
-    for row in idx.rows:
-        sc = 0.0
-        for t in terms:
-            w = min(idx.idf.get(t, 0.0), _IDF_CAP)
-            if t in row["name"]:
-                sc += _W_NAME * w
-            elif t in row["service"]:
-                sc += _W_SERVICE * w
-            elif t in row["text"]:
-                sc += _W_TEXT * w
-        for services in needs:
-            hits = [i for i, svc in enumerate(services) if svc in row["specifics"]]
-            if hits:
-                sc += _W_NEED * (1.0 if hits[0] == 0 else 0.5) + 0.5 * (len(hits) - 1)
-        if len(q_whole) >= 3 and q_whole in row["folded_name"]:
-            sc += _W_IN_NAME
-        if matches(fold(fixed), row["all"]):
-            sc += _W_PHRASE
-        scores.append(sc)
-
-    s = pd.Series(scores, index=df.index)
+    parts = [_score_parts(row, idx, terms, needs, q_whole, fixed) for row in idx.rows]
+    s = pd.Series([sum(p.values()) for p in parts], index=df.index)
+    met = pd.Series([p["need"] > 0 for p in parts], index=df.index)
     top = s.max()
     if top <= 0:
         return df.iloc[0:0], fixes
-    keep = s[s >= top * _KEEP].sort_values(ascending=False, kind="stable")
+    floor = pd.Series(top * _KEEP, index=df.index)
+    if met[s == top].any():
+        floor[~met] = top * _KEEP_NO_NEED
+    keep = s[s >= floor].sort_values(ascending=False, kind="stable")
     return df.loc[keep.index], fixes
+
+
+def matched_services(df: pd.DataFrame, query: str, tax) -> dict[str, tuple[str, str]]:
+    """{org name: (category, specific service)}: the service each org matched
+    the search on, for the label on its card. In a "shelter" search Lazarus
+    House is there for its Emergency Shelter, not its food pantry, the kind
+    of help it offers most.
+
+    A need the search names wins ("can't pay my rent" -> Rent Help & Tenant
+    Counseling), its most direct service first, as rank() scores it; then the
+    org's specific service sharing the most words with the search. Orgs with
+    neither (found by name or description) are left out, and keep their usual
+    label.
+    """
+    if not query.strip() or df.empty:
+        return {}
+    idx = _index(df, tax)
+    _fixed, _fixes, terms, needs = _query_terms(query, idx)
+    out: dict[str, tuple[str, str]] = {}
+    for _i, r in df.iterrows():
+        pairs = sorted(r["Specifics"] or [])
+        by_name = {}
+        for c, s in pairs:
+            by_name.setdefault(s, (c, s))
+        hit = next((by_name[svc] for services in needs for svc in services if svc in by_name), None)
+        if hit is None:
+            best = 0
+            for c, s in pairs:
+                n = len(terms & _toks(s + " " + tax.specific_es.get((c, s), s)))
+                if n > best:
+                    best, hit = n, (c, s)
+        if hit:
+            out[str(r["Name"])] = hit
+    return out
 
 
 def spelling_fixes(df: pd.DataFrame, query: str, tax) -> dict[str, str]:
@@ -570,8 +707,10 @@ def smart_search(df: pd.DataFrame, query: str, tax, matcher=None):
 
     try:
         ai, reasons = ai_match(df, query, tax, matcher)
-    except Exception:
-        return kw, {}, "keyword (AI failed)"
+    except Exception as exc:
+        # Still never breaks search, but now says so in the server log.
+        log.warning("AI search failed, showing keyword results. %s", describe_error(exc))
+        return kw, {}, f"keyword (AI failed: {type(exc).__name__})"
     if ai.empty:
         return kw, {}, "keyword (AI found nothing)"
 

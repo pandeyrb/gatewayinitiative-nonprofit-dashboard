@@ -6,8 +6,10 @@ Run:  streamlit run app.py
 import hashlib
 import html
 import json
+import logging
 import os
 import re
+import sys
 import unicodedata
 
 from datetime import datetime, timedelta
@@ -31,13 +33,26 @@ from hours import (
     weekly_grid,
 )
 import search_utils
-from data_source import load_from_supabase, taxonomy_from_code
-from search_engine import GeminiMatcher, smart_search, spelling_fixes
-from service_taxonomy import (
-    canonical_tags,
-    org_categories,
-    specifics_for,
-)
+from data_source import CSV_PATH, load_from_csv, load_from_supabase
+from search_engine import GeminiMatcher, describe_error, matched_services, smart_search, spelling_fixes
+
+# Server log (Render's Logs tab): which data and search the site runs on, and
+# how each search was answered. Never secrets, never what was searched.
+# app.py reruns on every click, so the handler is added once per process.
+log = logging.getLogger("gwi")
+if not log.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    log.addHandler(_handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+
+@st.cache_resource
+def _log_once(message: str) -> None:
+    """Log a setup message once per server process, not on every rerun."""
+    log.info(message)
+
 
 # CartoDB's free basemap tiles (Positron, Voyager, etc.) now require an API
 # key, and folium's "CartoDB positron" alias points at that gated endpoint.
@@ -250,10 +265,7 @@ _POPUP_CSS = """
 .gwi-pin{position:relative;transform-origin:50% 100%;transition:transform .15s ease}
 .gwi-pin-in{animation:gwiFade .22s ease-out}
 @keyframes gwiFade{from{opacity:0}to{opacity:1}}
-.gwi-count{position:absolute;top:-5px;right:-9px;min-width:17px;height:17px;
-  padding:0 4px;box-sizing:border-box;border-radius:999px;background:__BRAND_DARK__;
-  color:#fff;border:2px solid #fff;font:700 10px/13px __FONT__;text-align:center;
-  box-shadow:0 1px 3px rgba(0,0,0,.3)}
+/* The count badge on a pin is styled in _MAP_CSS, which the map loads. */
 .gwi-hi>.gwi-pin{transform:scale(1.3)}
 .gwi-hi{z-index:10000!important}
 
@@ -277,7 +289,7 @@ _POPUP_CSS = """
 .leaflet-marker-icon{transition:opacity .2s ease}
 .gwi-dim{opacity:0!important;pointer-events:none!important}
 .gwi-focus{filter:drop-shadow(0 0 7px rgba(24,32,44,.35))}
-.gwi-focus .gwi-count{display:none}
+.gwi-focus .gwi-pin-count{display:none}
 
 </style>
 """
@@ -667,6 +679,8 @@ T = {
         "loc_admin_note": "The pin above is this organization's office. Services are provided at the locations listed here.",
         "loc_admin_note_map": "This pin is the organization's office. Services are at the numbered locations.",
         "loc_directions": "Directions",
+        "loc_programs": "{n} programs here",
+        "loc_more": "and {n} more",
         "loc_call": "Call",
         "loc_no_address": "By phone only. No public address listed",
         "quick_heading": "What do you need help with?",
@@ -852,6 +866,8 @@ T = {
         "loc_admin_note": "El marcador de arriba es la oficina de esta organización. Los servicios se ofrecen en las ubicaciones que aparecen aquí.",
         "loc_admin_note_map": "Este marcador es la oficina de la organización. Los servicios se ofrecen en las ubicaciones numeradas.",
         "loc_directions": "Cómo llegar",
+        "loc_programs": "{n} programas aquí",
+        "loc_more": "y {n} más",
         "loc_call": "Llamar",
         "loc_no_address": "Solo por teléfono. Sin dirección pública",
         "quick_heading": "¿Con qué necesita ayuda?",
@@ -975,8 +991,13 @@ st.markdown(
   header[data-testid="stHeader"] {{ background:transparent; }}
   .stApp a {{ color:{ACCENT}; text-underline-offset:3px; }}
 
-  .block-container {{ padding-top:2.25rem; padding-bottom:3rem; max-width:1240px; }}
+  .block-container {{ padding-top:1.5rem; padding-bottom:3rem; max-width:1240px; }}
   h1,h2,h3,h4,h5,h6 {{ color:{INK} !important; line-height:1.2; }}
+  /* Each st.markdown("<style>…") is a page element too: no height, but the
+     page's column puts a 16px gap after it, and three of them sit above the
+     top bar. A style sheet applies without a box, so they get none. */
+  [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:first-child):not(:has([data-testid="stMarkdownContainer"] > :not(style))) {{
+    display:none; }}
 
   /* ── top bar ── */
   /* Apple-style capsule buttons: one filled (the main action), one tinted. */
@@ -1003,6 +1024,8 @@ st.markdown(
   .st-key-gwi_prefs {{ flex-wrap:nowrap !important; }}
   .st-key-gwi_prefs [data-testid="stElementContainer"] {{ width:auto !important; }}
   .st-key-gwi_theme_js {{ position:absolute !important; width:0; height:0; overflow:hidden; opacity:0; pointer-events:none; }}
+  /* Its wrapper too, or it keeps a gap under the top bar. */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-gwi_theme_js) {{ position:absolute; width:0; height:0; overflow:hidden; }}
   /* Light / dark: a round button beside the language switch. */
   .gwi-theme-btn {{ display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px;
     border-radius:50%; border:1px solid {BORDER}; background:{BG_WHITE}; color:{INK}; cursor:pointer;
@@ -1015,7 +1038,7 @@ st.markdown(
 
   /* ── hero ── */
   .gwi-hero {{ display:grid; grid-template-columns:1.2fr 1fr; min-height:330px;
-    border-radius:20px; overflow:hidden; margin:10px 0 0;
+    border-radius:20px; overflow:hidden; margin:18px 0 0;
     background:{ACCENT_DEEP};
     box-shadow:0 18px 40px -24px rgba(19,35,42,.55); }}
   .gwi-hero-tx {{ display:flex; flex-direction:column; justify-content:space-between;
@@ -1036,7 +1059,7 @@ st.markdown(
   /* ── the finder card ── */
   .st-key-gwi_filters {{
     background:{BG_WHITE}; border:1px solid {BORDER}; border-radius:18px;
-    padding:24px 26px 14px; margin:-64px 28px 0; position:relative; z-index:2;
+    padding:24px 26px 14px; margin:-48px 28px 0; position:relative; z-index:2;
     width:calc(100% - 56px) !important;
     box-shadow:0 20px 40px -24px rgba(19,35,42,.35); }}
   .gwi-q {{ font-size:19px; font-weight:650; letter-spacing:-.01em;
@@ -1280,7 +1303,7 @@ st.markdown(
     .gwi-stat {{ display:flex; align-items:baseline; gap:6px; }}
     .gwi-stat b {{ font-size:17px; }}
     .gwi-stat span {{ font-size:13px; margin-top:0; }}
-    .st-key-gwi_filters {{ margin:-52px 10px 0; padding:18px 16px 8px;
+    .st-key-gwi_filters {{ margin:-36px 10px 0; padding:18px 16px 8px;
       width:calc(100% - 20px) !important; }}
     .gwi-q {{ font-size:17px; }}
     .st-key-gwi_chips [data-testid="stHorizontalBlock"] {{
@@ -1359,111 +1382,19 @@ def load_lawrence_boundary(path: str) -> dict | None:
     return _fetch_boundary_from_nominatim()
 
 
-# ── load & prep data ──────────────────────────────────────────────────────────
-CSV_PATH = "data/GWIorgs_v6.csv"
-
-
-@st.cache_data(ttl=3600)
-def load_data(path: str) -> pd.DataFrame:
-    if not os.path.exists(path):
-        return pd.DataFrame()
-
-    df = pd.read_csv(path, dtype=str).fillna("")
-    df = df[df["Name"].str.strip() != ""].reset_index(drop=True)
-
-    df["Latitude"] = pd.to_numeric(df["Latitude"], errors="coerce")
-    df["Longitude"] = pd.to_numeric(df["Longitude"], errors="coerce")
-
-    # Every MA zip starts with 0, which spreadsheet round-trips strip by
-    # reading the column as a number ("01840" -> 1840). Re-pad on load so a
-    # future re-export of the CSV can't silently reintroduce it.
-    df["Zip"] = df["Zip"].str.strip().apply(
-        lambda z: z.zfill(5) if z.isdigit() and len(z) < 5 else z
-    )
-
-    # Phone numbers are hand-entered, so they arrive in whatever style the
-    # source site used — "(978) 555-1234", "978-555-1234", "978.555.1234" and
-    # bare "9785551234" are all present. Normalise the display so a column of
-    # them scans as one list; anything that is not a 10-digit US number (one
-    # cell reads "multiple locations") is left exactly as written.
-    df["Phone"] = df["Phone"].apply(_format_phone)
-
-    df["SvcList"] = df["ServiceArea"].apply(_smart_split)
-    if "Services" not in df.columns:
-        df["Services"] = ""
-    df["SvcTagList"] = df["Services"].apply(_smart_split)
-
-    # The raw tags stay on the row — popups, the directory table and the detail
-    # panel all keep showing an org's own wording. Only the sidebar filter uses
-    # the canonical set, because 485 one-off raw tags is not a usable dropdown.
-    #
-    # One org has an empty Services cell; fall back to its broader ServiceArea
-    # so a data gap doesn't make it unreachable from every service filter.
-    df["SvcCanonical"] = df.apply(
-        lambda r: canonical_tags(r["SvcTagList"] or r["SvcList"]), axis=1
-    )
-
-    # Categories and specific services both come from the categorization draft,
-    # via data/specific_services.csv, not from the canonical tags. The draft is
-    # the authority on which category a service belongs to, and it assigns
-    # several services to more than one.
-    df["Categories"] = df.apply(
-        lambda r: org_categories(r["SvcTagList"] or r["SvcList"]), axis=1
-    )
-    df["Specifics"] = df.apply(
-        lambda r: specifics_for(r["SvcTagList"] or r["SvcList"]), axis=1
-    )
-
-    df = df.rename(
-        columns={"Impact Report": "ImpactReport", "Strategic Plan": "StrategicPlan"}
-    )
-
-    for col in ("ImpactReport", "StrategicPlan", "Phone", "Hours"):
-        if col not in df.columns:
-            df[col] = ""
-
-    return df
-
-
-LOCATIONS_PATH = "data/org_locations.csv"
-
-
-@st.cache_data(ttl=3600)
-def load_locations(path: str) -> dict[str, list[dict]]:
-    """Extra sites for orgs that operate more than one.
-
-    Most orgs have a single address and are fully described by the Phone and
-    Hours columns on their own row. A handful run their services out of
-    several buildings — Lazarus House's soup kitchen, pantry and thrift store
-    are three different addresses, and Neighbors in Need distributes food at
-    six host churches while its own address is an office where no food is
-    handed out. For those, one pin plus one address is actively misleading.
-
-    Keyed by OrgName for an O(1) lookup inside the marker loop. A missing file
-    returns {} so the dashboard still runs without this data.
-    """
-    if not os.path.exists(path):
-        return {}
-
-    loc_df = pd.read_csv(path, dtype=str).fillna("")
-    loc_df["Zip"] = loc_df["Zip"].str.strip().apply(
-        lambda z: z.zfill(5) if z.isdigit() and len(z) < 5 else z
-    )
-
-    out: dict[str, list[dict]] = {}
-    for _i, r in loc_df.iterrows():
-        out.setdefault(r["OrgName"].strip(), []).append(r.to_dict())
-    return out
-
-
 # ── data source ───────────────────────────────────────────────────────────────
 # DATA_SOURCE in .streamlit/secrets.toml picks where the data comes from:
 # "supabase" (the database) or "csv" (the files in data/, the old way).
-# With no secrets file at all, the CSVs are used.
+# With no secrets file at all, the CSVs are used. Both loaders live in
+# data_source.py, so scripts/score_search.py scores the same data.
 try:
     DATA_SOURCE = str(st.secrets.get("DATA_SOURCE", "csv")).lower()
-except Exception:
+    _why_source = "DATA_SOURCE in Streamlit secrets" if "DATA_SOURCE" in st.secrets else "DATA_SOURCE not set in Streamlit secrets"
+except Exception as _exc:
     DATA_SOURCE = "csv"
+    _why_source = f"no Streamlit secrets ({type(_exc).__name__})"
+_log_once(f"data source: {DATA_SOURCE} ({_why_source})"
+          + ("; the seed CSVs are out of date" if DATA_SOURCE != "supabase" else ""))
 
 if DATA_SOURCE == "supabase":
     try:
@@ -1478,14 +1409,17 @@ if DATA_SOURCE == "supabase":
     df = df.copy()  # the cached frame is shared between reruns; don't edit it in place
     df["Phone"] = df["Phone"].apply(_format_phone)
 else:
-    df = load_data(CSV_PATH)
-    locations = load_locations(LOCATIONS_PATH)
-    tax = taxonomy_from_code()
+    df, locations, tax = load_from_csv()
     if df.empty:
         st.error(
             f"**Data file not found:** `{CSV_PATH}`\n\nMake sure `{CSV_PATH}` is next to `app.py`."
         )
         st.stop()
+    df = df.copy()
+    # Phone numbers are hand-entered, so they arrive in whatever style the
+    # source site used. Normalise the display so a column of them scans as
+    # one list; anything that is not a 10-digit US number is left as written.
+    df["Phone"] = df["Phone"].apply(_format_phone)
 
 # The rest of the app uses these names; they now come from whichever source ran.
 CATEGORY_ORDER = tax.category_order
@@ -1514,15 +1448,25 @@ def _ai_matcher():
     Streamlit secrets. Locally: from .env, like the crawler. Set
     AI_SEARCH = false in secrets to turn it off.
     """
+    have_secrets = True
     try:
         secrets = st.secrets
         if str(secrets.get("AI_SEARCH", "true")).lower() == "false":
+            log.info("AI search: off (AI_SEARCH = false in secrets)")
             return None
         sa = secrets.get("gcp_service_account")
         model = secrets.get("GEMINI_MODEL")
         location = secrets.get("GEMINI_LOCATION")
     except Exception:
+        have_secrets = False
         sa = model = location = None
+    # What was found, never the values, so the log says what is missing.
+    gac = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+    found = (f"Streamlit secrets file: {'yes' if have_secrets else 'no'}; "
+             f"[gcp_service_account] in secrets: {'yes' if sa else 'no'}; "
+             f"GEMINI_PROJECT_ID env: {'yes' if os.getenv('GEMINI_PROJECT_ID') else 'no'}; "
+             f"GOOGLE_APPLICATION_CREDENTIALS env: "
+             f"{('yes, file exists' if os.path.exists(gac) else 'yes, but no file there') if gac else 'no'}")
     try:
         if sa:
             from google.oauth2 import service_account
@@ -1530,11 +1474,16 @@ def _ai_matcher():
             creds = service_account.Credentials.from_service_account_info(
                 dict(sa), scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
-            return GeminiMatcher(credentials=creds, project=sa["project_id"],
-                                 model=model, location=location)
-        return GeminiMatcher(model=model, location=location)
-    except Exception:
+            matcher = GeminiMatcher(credentials=creds, project=sa["project_id"],
+                                    model=model, location=location)
+        else:
+            matcher = GeminiMatcher(model=model, location=location)
+    except Exception as exc:
+        log.warning("AI search: off, keyword search only. %s. Found: %s", describe_error(exc), found)
         return None
+    log.info("AI search: on (model %s, credentials from %s)", matcher.model,
+             "[gcp_service_account] in secrets" if sa else "GOOGLE_APPLICATION_CREDENTIALS")
+    return matcher
 
 
 ai_matcher = _ai_matcher()
@@ -1669,7 +1618,8 @@ def _pin_svg(
             f'stroke-width="2"/>'
             f'<circle cx="16" cy="16" r="7" fill="white" opacity="0.85"/>'
         )
-    bubble = f'<span class="gwi-count">{count}</span>' if count > 1 else ""
+    # Not "gwi-count": the page uses that class for its "Showing N of 65" line.
+    bubble = f'<span class="gwi-pin-count">{count}</span>' if count > 1 else ""
     cls = "gwi-pin gwi-pin-in" if fade else "gwi-pin"
     return (
         f'<div class="{cls}" style="width:25px;height:41px;">'
@@ -1683,6 +1633,30 @@ def _site_coords(loc: dict) -> tuple[float, float] | None:
         return (float(loc.get("Latitude", "")), float(loc.get("Longitude", "")))
     except (TypeError, ValueError):
         return None
+
+
+def _site_places(name: str) -> tuple[list[dict], list[dict]]:
+    """An org's public sites as the places a person would go to.
+
+    Sites at the same point on the map are one place: 12 of GLCAC's 19 sites
+    are programs at 305 Essex Street, and one numbered pin each stacked 12
+    pins on one spot. Returns (places, unmapped). Places come in the order
+    their first site is listed, each {"lat", "lon", "sites"}; the map pins,
+    the place card's list and the pin's count badge all number them the same
+    way. Unmapped sites have no coordinates (a phone line) and get no pin.
+    """
+    places: dict[tuple[float, float], dict] = {}
+    unmapped: list[dict] = []
+    for loc in _org_locations(name):
+        if loc.get("Kind") == "admin":
+            continue
+        pt = _site_coords(loc)
+        if pt is None:
+            unmapped.append(loc)
+            continue
+        key = (round(pt[0], 5), round(pt[1], 5))  # about a metre
+        places.setdefault(key, {"lat": pt[0], "lon": pt[1], "sites": []})["sites"].append(loc)
+    return list(places.values()), unmapped
 
 
 def _addr_line(loc: dict) -> str:
@@ -2952,6 +2926,12 @@ if search:
     filtered, search_reasons, _search_mode = smart_search(
         filtered, search, tax, ai_matcher
     )
+    if st.session_state.get("_last_q") != _q_key:
+        # How each new search was answered. Not the search itself: that is in
+        # search_log, and people type personal details into search boxes.
+        log.info("search: mode=%s, results=%d, reasons=%d, words=%d, lang=%s",
+                 _search_mode, len(filtered), len(search_reasons),
+                 len(search.split()), st.session_state["lang"])
     st.session_state["_last_q"] = _q_key
     _loading.empty()
 
@@ -2983,6 +2963,24 @@ if open_now_only:
             lambda h: open_status(parse_hours(str(h)), _now)[0] == "open"
         )
     ]
+
+# What each result matched on, for the label on its card (_kind): a service
+# picked in the filters, else the service the search matched, else the org's
+# service in a picked category.
+matched_svc: dict[str, tuple[str, str]] = {}
+if search:
+    _names = set(filtered["Name"])
+    matched_svc = {n: p for n, p in matched_services(df, search, tax).items() if n in _names}
+if sel_cats:
+    for _ix, _r in filtered.iterrows():
+        _picked = [(c, s) for c in sel_cats for s in svc_by_cat.get(c, []) if (c, s) in _r["Specifics"]]
+        if _picked:
+            matched_svc[_r["Name"]] = _picked[0]
+        elif _r["Name"] not in matched_svc:
+            _c = next((c for c in sel_cats if c in _r["Categories"] and not svc_by_cat.get(c)), None)
+            if _c:
+                _own = [s for s in SPECIFIC_ORDER.get(_c, []) if (_c, s) in _r["Specifics"]]
+                matched_svc[_r["Name"]] = (_c, _own[0] if _own else "")
 
 n_filtered = len(filtered)
 n_total = len(df)
@@ -3237,19 +3235,38 @@ def _monogram(row, large: bool = False) -> str:
 def _main_cat(row) -> str | None:
     """The kind of help an org offers most: the category holding most of its
     services (ties go to the more urgent one). Its first category in urgency
-    order would call a soccer program "Health care" for one health class."""
+    order would call a soccer program "Health care" for one health class.
+
+    Counted over the org's own services, not its distinct specific services:
+    Notre Dame Education Center's nursing-assistant, home-health-aide and
+    CPR courses are one specific service ("Health & Care Careers"), and
+    counted once they tied with its single ESOL and citizenship classes."""
     cats = list(row.get("Categories") or [])
     if not cats:
         return None
-    counts: dict[str, int] = {}
-    for c, _s in row.get("Specifics") or []:
-        counts[c] = counts.get(c, 0) + 1
+    counts = row.get("CatCounts")
+    if not isinstance(counts, dict):
+        counts = {}
+        for c, _s in row.get("Specifics") or []:
+            counts[c] = counts.get(c, 0) + 1
     return max(cats, key=lambda c: (counts.get(c, 0), -cats.index(c)))
 
 
 def _main_kind(row) -> str:
     c = _main_cat(row)
     return category_label(c, st.session_state["lang"]) if c else _org_type_label(str(row.get("OrgType", "")))
+
+
+def _kind(row) -> str:
+    """The label under an org's name: the service it matched the search or
+    filter on (Lazarus House is "Emergency Shelter" in a shelter search),
+    otherwise the kind of help it offers most."""
+    hit = matched_svc.get(str(row["Name"]))
+    if not hit:
+        return _main_kind(row)
+    c, s = hit
+    lang = st.session_state["lang"]
+    return specific_label(c, s, lang) if s else category_label(c, lang)
 
 
 def _status_parts(hours: str) -> tuple[str, str, str]:
@@ -3347,7 +3364,7 @@ def _today_strip(hours: str, labels: bool = False) -> str:
 def _row_html(row, miles: float | None, selected: bool) -> str:
     esc = html.escape
     name = str(row["Name"])
-    meta = " · ".join(p for p in (_main_kind(row), str(row.get("City", "")).strip()) if p)
+    meta = " · ".join(p for p in (_kind(row), str(row.get("City", "")).strip()) if p)
     dist = f'<span class="gwi-row-dist">{esc(_("miles").format(d=f"{miles:.1f}"))}</span>' if miles is not None else ""
     why = (f'<p class="gwi-row-why">{_ICON_SPARKLE.replace("18", "12")}{esc(search_reasons[name])}</p>'
            if name in search_reasons else "")
@@ -3389,6 +3406,27 @@ def _week_html(hours: str) -> str:
     return "".join(blocks)
 
 
+def _site_tel(loc: dict) -> str:
+    """A site's own phone as a tap-to-call link, or "" when it has none.
+
+    Sites often have their own line (Lazarus House's shelter intake, each
+    GLCAC program, each clinic), different from the org's main number in the
+    card's Call button. A cell that isn't a dialable US number is shown as
+    written, unlinked.
+    """
+    raw = str(loc.get("Phone", "") or "").strip()
+    if not raw:
+        return ""
+    text = _format_phone(raw)
+    digits = re.sub(r"\D", "", text)
+    if len(digits) != 10:
+        return f'<span class="gwi-loc-tel">{html.escape(text)}</span>'
+    where = loc.get("LocationName", "").strip() or loc.get("ServicesHere", "").strip()
+    label = f'{_("loc_call")}: {where}' if where else _("loc_call")
+    return (f'<a class="gwi-loc-tel" href="tel:+1{digits}" aria-label="{html.escape(label)}, '
+            f'{html.escape(text)}">{html.escape(text)}</a>')
+
+
 def _place_card_html(row) -> str:
     """One place in full, read top to bottom: what it is, whether it's open,
     how to reach it, what you can get there and where."""
@@ -3397,7 +3435,7 @@ def _place_card_html(row) -> str:
     hours = str(row.get("Hours", "")).strip()
     checked = _checked_label(row.get("HoursVerifiedOn")) if hours else ""
     bg, ink = MONO_BG, MONO_INK
-    meta = " · ".join(p for p in (_main_kind(row), str(row.get("City", "")).strip()) if p)
+    meta = " · ".join(p for p in (_kind(row), str(row.get("City", "")).strip()) if p)
 
     acts = []
     phone = str(row.get("Phone", "")).strip()
@@ -3457,19 +3495,41 @@ def _place_card_html(row) -> str:
         out.append(f'<section class="gwi-place-sec"><h3>{_("sec_services")}</h3><div class="gwi-tags">'
                    + "".join(f"<span>{esc(s)}</span>" for s in row["SvcTagList"]) + "</div></section>")
 
-    locs = [l for l in _org_locations(name) if l.get("Kind") != "admin"]
-    if len(locs) > 1:
+    places, unmapped = _site_places(name)
+    if sum(len(p["sites"]) for p in places) + len(unmapped) > 1:
+        # One numbered entry per place, numbered like its pin on the map; the
+        # programs at a shared address are listed inside it. Sites with no
+        # coordinates come last, unnumbered, since they have no pin.
         items = []
-        for n, loc in enumerate(locs, 1):
-            addr = ", ".join(p for p in (loc.get(k, "").strip() for k in ("Address", "City")) if p)
-            title = loc.get("LocationName", "").strip() or addr
+        for n, sites in [(i, p["sites"]) for i, p in enumerate(places, 1)] + [(None, [u]) for u in unmapped]:
+            head = sites[0]
+            # A shared building is one address; its floors go with the programs.
+            street = _street_of(head.get("Address", "")) if len(sites) > 1 else head.get("Address", "").strip()
+            addr = ", ".join(p for p in (street, head.get("City", "").strip()) if p)
+            mark = (f'<span class="gwi-loc-n">{n}</span>' if n is not None
+                    else '<span class="gwi-loc-n gwi-loc-n--none" aria-hidden="true"></span>')
+            if len(sites) > 1:
+                title = _group_title(sites)
+                body = (f'<span>{esc(_("loc_programs").format(n=len(sites)))}</span>'
+                        '<ul class="gwi-loc-progs">'
+                        + "".join("<li>" + " · ".join(x for x in (
+                                      esc(s.get("LocationName", "").strip() or s.get("ServicesHere", "").strip()),
+                                      _site_tel(s)) if x) + "</li>"
+                                  for s in sites)
+                        + "</ul>")
+            else:
+                title = head.get("LocationName", "").strip() or addr
+                body = (f'<span>{esc(head["ServicesHere"].strip())}</span>'
+                        if head.get("ServicesHere", "").strip() else "")
+                tel = _site_tel(head)
+                if tel:
+                    body += f'<span>{tel}</span>'
             items.append(
-                f'<li><span class="gwi-loc-n">{n}</span><div><b>{esc(title)}</b>'
-                + (f'<span>{esc(loc["ServicesHere"].strip())}</span>' if loc.get("ServicesHere", "").strip() else "")
-                + (f'<span>{esc(addr)} · <a href="{_directions_url_address(loc)}" target="_blank" '
+                f'<li>{mark}<div><b>{esc(title)}</b>{body}'
+                + (f'<span>{esc(addr)} · <a href="{_directions_url_address(head)}" target="_blank" '
                    f'rel="noopener noreferrer">{_("loc_directions")}</a></span>' if addr else "")
                 + "</div></li>")
-        out.append(f'<section class="gwi-place-sec"><h3>{_("sec_locations")} ({len(locs)})</h3>'
+        out.append(f'<section class="gwi-place-sec"><h3>{_("sec_locations")} ({len(items)})</h3>'
                    f'<ul class="gwi-locs">{"".join(items)}</ul></section>')
 
     reports = []
@@ -3507,7 +3567,13 @@ _MAP_CSS = """<style>
 .leaflet-control-attribution{font-size:10px!important}
 .leaflet-tooltip{display:none!important}
 .gwi-mk{position:relative;width:25px;height:41px}
+.gwi-pin{position:relative}
 .gwi-mk .gwi-pin{transform-origin:50% 100%;transition:transform .22s cubic-bezier(.34,1.56,.64,1),filter .2s ease}
+/* How many places an org runs, on the pin's shoulder (_pin_svg). */
+.gwi-pin-count{position:absolute;top:-5px;right:-9px;min-width:17px;height:17px;
+  padding:0 4px;box-sizing:border-box;border-radius:999px;background:__INK__;
+  color:#fff;border:2px solid #ffffff;font:700 10px/13px __FONT__;text-align:center;
+  box-shadow:0 1px 3px rgba(0,0,0,.3);pointer-events:none}
 .gwi-callout{position:absolute;left:50%;bottom:48px;transform:translate(-50%,6px) scale(.96);opacity:0;
   pointer-events:none;white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis;
   background:#ffffff;color:__INK__;font:600 13px/1.25 __FONT__;padding:7px 11px;border-radius:12px;
@@ -3515,6 +3581,10 @@ _MAP_CSS = """<style>
   transition:opacity .18s ease,transform .22s cubic-bezier(.34,1.56,.64,1)}
 .gwi-callout::after{content:"";position:absolute;left:50%;bottom:-5px;width:10px;height:10px;background:#ffffff;
   transform:translateX(-50%) rotate(45deg);border-radius:2px}
+.gwi-callout--list{white-space:normal;width:280px;max-width:none;text-align:left;font-weight:500;font-size:12px}
+.gwi-callout--list b{display:block;font-weight:650;font-size:13px;margin-bottom:3px}
+.gwi-callout--list span{display:block;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gwi-callout--list .gwi-callout-more{font-style:italic;opacity:.8}
 .leaflet-marker-icon:hover,.leaflet-marker-icon.gwi-hot{z-index:100000!important}
 .leaflet-marker-icon:hover .gwi-pin,.gwi-hot .gwi-pin{transform:translateY(-3px) scale(1.28);
   filter:drop-shadow(0 6px 8px rgba(19,35,42,.35))}
@@ -3539,6 +3609,7 @@ _MAP_DARK_CSS = "<style>" + _dark("""
 .gwi-pin path[stroke="__ACCENT__"]{stroke:#5ec5b9}
 .gwi-pin text[fill="__ACCENT__"]{fill:#2a9086}
 .gwi-callout,.gwi-callout::after{box-shadow:0 6px 20px rgba(0,0,0,.6)}
+.gwi-pin-count{background:#ecf1f2;color:#0d1214;border-color:#0d1214;box-shadow:0 1px 3px rgba(0,0,0,.6)}
 """.replace("__ACCENT__", ACCENT)) + "</style>"
 
 
@@ -3604,6 +3675,35 @@ _HOVER_BRIDGE = """<script>
       box.scrollIntoView({ block: "center", behavior: "smooth" });
       setTimeout(function () { box.focus({ preventScroll: true }); }, 450);
     });
+    function visible(sel) {
+      var el = document.querySelector(sel);
+      return !!el && el.getClientRects().length > 0;
+    }
+    // Desktop: is there page text where the pill sits (top 14px, 44px tall)?
+    // Samples points across it; the map is an iframe, so its labels don't count.
+    function textUnder() {
+      var r = jump.getBoundingClientRect(), top = 14, h = r.height || 44;
+      for (var i = 0; i <= 4; i++) {
+        for (var k = 0; k < 2; k++) {
+          var x = r.left + 4 + (r.width - 8) * i / 4, y = top + h * (k ? 0.7 : 0.3);
+          var els = document.elementsFromPoint(x, y);
+          for (var e = 0; e < els.length; e++) {
+            if (els[e] === jump || jump.contains(els[e])) continue;
+            var kids = els[e].childNodes;
+            for (var c = 0; c < kids.length; c++) {
+              if (kids[c].nodeType !== 3 || !kids[c].textContent.trim()) continue;
+              var rg = document.createRange(); rg.selectNodeContents(kids[c]);
+              var bs = rg.getClientRects();
+              for (var b = 0; b < bs.length; b++) {
+                if (x >= bs[b].left && x <= bs[b].right && y >= bs[b].top && y <= bs[b].bottom) return true;
+              }
+            }
+            break;  // only the element on top at this point
+          }
+        }
+      }
+      return false;
+    }
     var queued = false;
     function checkJump() {
       queued = false;
@@ -3614,6 +3714,11 @@ _HOVER_BRIDGE = """<script>
         var label = q ? sw.getAttribute("data-jump-q").replace("{q}", q) : sw.getAttribute("data-jump");
         if (jump.textContent !== label) jump.textContent = label;
       }
+      // On desktop the pill sits at the top of the page, so it stays away
+      // while the Organization details tab is open (its name and card run
+      // under it) and wherever else it would cover text. Phones keep theirs
+      // at the bottom (see the CSS).
+      if (show && !phone.matches) show = !visible(".st-key-gwi_detail_card") && !textUnder();
       jump.classList.toggle("is-on", show && !!sw);
       // Hidden tabs stay in the page, so "a card is open" means a visible one.
       var open = Array.prototype.some.call(document.querySelectorAll(".gwi-dock"),
@@ -3688,7 +3793,9 @@ def _explore_map(map_data: pd.DataFrame) -> folium.Map:
         for idx, dx in zip(ordered, _fan_offsets(len(ordered))):
             offset_of[idx] = dx
     for idx, row in map_data.iterrows():
-        n_sites = len([l for l in _org_locations(row["Name"]) if l.get("Kind") != "admin"])
+        # The badge counts places, so it matches the numbered pins shown when
+        # the org is opened (_selection_layer).
+        n_places = len(_site_places(row["Name"])[0])
         dx = offset_of.get(idx, 0)
         folium.Marker(
             location=[row["Latitude"], row["Longitude"]],
@@ -3696,7 +3803,7 @@ def _explore_map(map_data: pd.DataFrame) -> folium.Map:
             # st_folium reports it on a click, which is how a pin opens its card.
             tooltip=html.escape(str(row["Name"])),
             icon=folium.DivIcon(
-                html=(f'<div class="gwi-mk">{_pin_svg(BRAND_MED, count=n_sites if n_sites > 1 else 0)}'
+                html=(f'<div class="gwi-mk">{_pin_svg(BRAND_MED, count=n_places if n_places > 1 else 0)}'
                       f'<span class="gwi-callout">{html.escape(str(row["Name"]))}</span></div>'),
                 icon_size=(25, 41), icon_anchor=(12 - dx, 41), class_name=f"empty gwi-m-{_org_id(row['Name'])}"),
         ).add_to(m)
@@ -3704,23 +3811,66 @@ def _explore_map(map_data: pd.DataFrame) -> folium.Map:
     return m
 
 
+def _pin_point(place: dict, org_row) -> tuple[float, float]:
+    """Where a place's numbered pin goes. On the org's own pin when the place
+    is the same building: the two are geocoded separately (GLCAC's pin and its
+    305 Essex Street sites are 22 m apart), and the org's pin peeked out from
+    under the numbered one."""
+    pt = (place["lat"], place["lon"])
+    try:
+        own = (float(org_row["Latitude"]), float(org_row["Longitude"]))
+    except (TypeError, ValueError, KeyError):
+        return pt
+    site = place["sites"][0]
+    same_street = (_street_of(site.get("Address", "")).lower()
+                   == _street_of(str(org_row.get("Address", ""))).lower() != ""
+                   and site.get("City", "").strip().lower() == str(org_row.get("City", "")).strip().lower())
+    if same_street or _miles(own, pt) < 0.01:  # or within about 15 m
+        return own
+    return pt
+
+
+def _place_label(sites: list[dict]) -> str:
+    """A place's name for a pin's hover label: the site, or the building and
+    how many programs it holds."""
+    if len(sites) == 1:
+        return sites[0].get("LocationName", "").strip() or _addr_line(sites[0])
+    return f'{_group_title(sites)} · {_("loc_programs").format(n=len(sites))}'
+
+
 def _selection_layer(row) -> folium.FeatureGroup:
     """Drawn over the base map without redrawing it: a ring on the chosen
-    pin, and its other sites as numbered pins that match the card's list."""
+    pin, and its places as numbered pins that match the card's list. Sites
+    at the same point share one pin, with a count badge and, on hover, the
+    list of what is there."""
     fg = folium.FeatureGroup(name="selected")
     lat, lon = float(row["Latitude"]), float(row["Longitude"])
     folium.CircleMarker([lat, lon], radius=22, color=ACCENT, weight=3, fill=True,
                         fill_color=ACCENT, fill_opacity=0.12).add_to(fg)
-    locs = [l for l in _org_locations(row["Name"]) if l.get("Kind") != "admin"]
-    if len(locs) > 1:
-        for n, loc in enumerate(locs, 1):
-            try:
-                la, lo = float(loc["Latitude"]), float(loc["Longitude"])
-            except (TypeError, ValueError, KeyError):
-                continue
-            folium.Marker([la, lo], tooltip=html.escape(loc.get("LocationName") or "") or None,
-                          icon=folium.DivIcon(html=_pin_svg(ACCENT, number=str(n)), icon_size=(25, 41),
-                                              icon_anchor=(12, 41), class_name="empty")).add_to(fg)
+    places, unmapped = _site_places(row["Name"])
+    if sum(len(p["sites"]) for p in places) + len(unmapped) > 1:
+        esc = html.escape
+        # While its places are drawn, the org's own pin drops its count badge.
+        hide = f'<style>.gwi-m-{_org_id(row["Name"])} .gwi-pin-count{{display:none}}</style>'
+        for n, place in enumerate(places, 1):
+            sites = place["sites"]
+            if len(sites) > 1:
+                # A short list, so the label fits above the pin; the card lists all.
+                shown = sites[:5]
+                more = len(sites) - len(shown)
+                callout = (f'<span class="gwi-callout gwi-callout--list"><b>{esc(_place_label(sites))}</b>'
+                           + "".join(f'<span>{esc(s.get("LocationName", "").strip())}</span>' for s in shown)
+                           + (f'<span class="gwi-callout-more">{esc(_("loc_more").format(n=more))}</span>'
+                              if more else "") + "</span>")
+            else:
+                callout = f'<span class="gwi-callout">{esc(_place_label(sites))}</span>'
+            folium.Marker(
+                list(_pin_point(place, row)), tooltip=esc(_place_label(sites)),
+                icon=folium.DivIcon(
+                    html=(f'{hide if n == 1 else ""}<div class="gwi-mk">'
+                          f'{_pin_svg(ACCENT, number=str(n), count=len(sites))}{callout}</div>'),
+                    icon_size=(25, 41), icon_anchor=(12, 41), class_name="empty gwi-place-pin"),
+            ).add_to(fg)
     return fg
 
 
@@ -3895,6 +4045,10 @@ _EXPLORE_CSS = """
 .gwi-locs li span:not(.gwi-loc-n) { color:__MID__; font-size:13px; }
 .gwi-loc-n { flex:none; width:22px; height:22px; border-radius:50%; border:2px solid __ACCENT__; color:__ACCENT__;
   font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+.gwi-loc-n--none { border-style:dashed; border-color:__MUTED__; }
+.gwi-locs .gwi-loc-progs { list-style:disc; margin:2px 0 3px; padding-left:18px; display:grid; gap:1px; }
+.gwi-locs .gwi-loc-progs li { display:list-item; font-size:13px; color:__MID__; }
+.gwi-locs .gwi-loc-tel { white-space:nowrap; font-weight:600; font-variant-numeric:tabular-nums; }
 .gwi-place-reports { font-size:13.5px !important; color:__MUTED__; }
 
 /* Under the map: what the pin colours mean, with today's counts. */
@@ -4316,15 +4470,10 @@ def _results(filtered: pd.DataFrame, search_reasons: dict, search: str, has_filt
             with d_side:
                 with st.container(key="gwi_detail_side", border=False):
                     if pd.notna(drow["Latitude"]) and pd.notna(drow["Longitude"]):
+                        places, unmapped = _site_places(drow["Name"])
                         sites = []
-                        locs = [l for l in _org_locations(drow["Name"]) if l.get("Kind") != "admin"]
-                        if len(locs) > 1:
-                            for loc in locs:
-                                try:
-                                    sites.append((float(loc["Latitude"]), float(loc["Longitude"]),
-                                                  loc.get("LocationName", "")))
-                                except (TypeError, ValueError, KeyError):
-                                    pass
+                        if sum(len(p["sites"]) for p in places) + len(unmapped) > 1:
+                            sites = [(*_pin_point(p, drow), _place_label(p["sites"])) for p in places]
                         st.iframe(
                             _mini_map_html(str(drow["Name"]), float(drow["Latitude"]), float(drow["Longitude"]),
                                            tuple(sites), BRAND_MED),
